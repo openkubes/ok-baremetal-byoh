@@ -23,12 +23,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	controllerconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -51,6 +53,7 @@ const (
 // suite is the API server with the webhook, and the clients of the test.
 type suite struct {
 	ctx        context.Context
+	config     *rest.Config
 	admin      client.Client // uncached, as an administrator or the extension
 	cached     client.Client // the client of the reconciler
 	reconciler *controllers.ByoMachineReconciler
@@ -81,7 +84,7 @@ func byoHostWebhook() *admissionregistrationv1.ValidatingWebhookConfiguration {
 	}
 }
 
-func start(t *testing.T) *suite {
+func start(t *testing.T, placement ...bool) *suite {
 	t.Helper()
 	g := NewWithT(t)
 	capiCore, err := crds.ClusterAPICoreDir()
@@ -90,6 +93,25 @@ func start(t *testing.T) *suite {
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "..", "config", "crd", "bases"), capiCore},
 		ErrorIfCRDPathMissing: true,
 		WebhookInstallOptions: envtest.WebhookInstallOptions{ValidatingWebhooks: []*admissionregistrationv1.ValidatingWebhookConfiguration{byoHostWebhook()}},
+	}
+	if len(placement) != 0 && placement[0] {
+		controlPlaneCRDs, resolveErr := crds.ClusterAPIKubeadmControlPlaneDir()
+		g.Expect(resolveErr).NotTo(HaveOccurred())
+		env.CRDDirectoryPaths = append(env.CRDDirectoryPaths, controlPlaneCRDs)
+		configuration := env.WebhookInstallOptions.ValidatingWebhooks[0]
+		configuration.Webhooks = append(configuration.Webhooks, admissionregistrationv1.ValidatingWebhook{
+			Name:                    "vplacementnamespace.byoh.cluster.x-k8s.io",
+			AdmissionReviewVersions: []string{"v1"},
+			SideEffects:             ptr.To(admissionregistrationv1.SideEffectClassNone),
+			FailurePolicy:           ptr.To(admissionregistrationv1.Fail),
+			ClientConfig: admissionregistrationv1.WebhookClientConfig{
+				Service: &admissionregistrationv1.ServiceReference{Name: "webhook-service", Namespace: "system", Path: ptr.To("/validate-byoh-placement-namespace")},
+			},
+			Rules: []admissionregistrationv1.RuleWithOperations{{
+				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
+				Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"namespaces", "namespaces/status", "namespaces/finalize"}},
+			}},
+		})
 	}
 	cfg, err := env.Start()
 	g.Expect(err).NotTo(HaveOccurred())
@@ -105,21 +127,33 @@ func start(t *testing.T) *suite {
 	g.Expect(clusterv1.AddToScheme(scheme)).To(Succeed())
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-		Scheme:  scheme,
-		Metrics: metricsserver.Options{BindAddress: "0"},
+		Scheme: scheme,
+		// Each test owns a separate manager and never starts the controller itself.
+		Controller: controllerconfig.Controller{SkipNameValidation: ptr.To(true)},
+		Metrics:    metricsserver.Options{BindAddress: "0"},
 		WebhookServer: webhook.NewServer(webhook.Options{
 			Host: env.WebhookInstallOptions.LocalServingHost, Port: env.WebhookInstallOptions.LocalServingPort, CertDir: env.WebhookInstallOptions.LocalServingCertDir,
 		}),
 	})
 	g.Expect(err).NotTo(HaveOccurred())
-	mgr.GetWebhookServer().Register(webhookPath, &webhook.Admission{Handler: infrav1.NewByoHostValidator(scheme)})
+	validator := infrav1.NewByoHostValidator(scheme)
+	if len(placement) != 0 && placement[0] {
+		validator.WithPlacement(mgr.GetAPIReader(), "admin")
+		mgr.GetWebhookServer().Register("/validate-byoh-placement-namespace", &webhook.Admission{
+			Handler: validator,
+		})
+	}
+	mgr.GetWebhookServer().Register(webhookPath, &webhook.Admission{Handler: validator})
 
-	s := &suite{ctx: ctx, cached: mgr.GetClient()}
+	s := &suite{ctx: ctx, cached: mgr.GetClient(), config: cfg}
 	s.admin, err = client.New(cfg, client.Options{Scheme: scheme})
 	g.Expect(err).NotTo(HaveOccurred())
 	s.watch, err = client.NewWithWatch(cfg, client.Options{Scheme: scheme})
 	g.Expect(err).NotTo(HaveOccurred())
 	s.reconciler = &controllers.ByoMachineReconciler{Client: mgr.GetClient(), Recorder: events.NewFakeRecorder(1024), RequeuePeriod: time.Second}
+	if len(placement) != 0 && placement[0] {
+		s.reconciler.PlacementReader = mgr.GetAPIReader()
+	}
 	// Registers the index of the ByoHosts. The manager itself is not started:
 	// the test calls Reconcile, so that every step is deterministic.
 	g.Expect(s.reconciler.SetupWithManager(ctx, mgr)).To(Succeed())
