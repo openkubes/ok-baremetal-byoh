@@ -23,9 +23,9 @@ func placementAdmin(req *admission.Request) bool {
 		slices.Contains(req.UserInfo.Groups, "system:masters"))
 }
 
-func (v *ByoHostValidator) PlacementNamespaceAdmission(_ context.Context, req admission.Request) admission.Response {
+func (v *ByoHostValidator) placementNamespaceAdmission(req *admission.Request) admission.Response {
 	ns, old := &corev1.Namespace{}, &corev1.Namespace{}
-	if err := v.decoder.Decode(req, ns); err != nil {
+	if err := v.decoder.Decode(*req, ns); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
 	if req.Operation == admissionv1.Update {
@@ -35,7 +35,7 @@ func (v *ByoHostValidator) PlacementNamespaceAdmission(_ context.Context, req ad
 	}
 	mode, present := ns.Labels[PlacementMode]
 	oldMode, oldPresent := old.Labels[PlacementMode]
-	if req.Operation == admissionv1.Create && present && (mode != "true" || !placementAdmin(&req)) {
+	if req.Operation == admissionv1.Create && present && (mode != PlacementModeEnabled || !placementAdmin(req)) {
 		return admission.Denied("placement namespaces must be created by an authorized administrator")
 	}
 	if req.Operation == admissionv1.Update && (present != oldPresent || mode != oldMode) {
@@ -57,70 +57,85 @@ func placementFieldsChanged(old, next *ByoHost) bool {
 	return a != b || hasA != hasB
 }
 
+func placementDenial(message string) *admission.Response {
+	response := admission.Denied(message)
+	return &response
+}
+
 func (v *ByoHostValidator) validatePlacementUpdate(ctx context.Context, req *admission.Request, old, next *ByoHost) *admission.Response {
 	changed := placementFieldsChanged(old, next)
-	// Retaining or releasing an existing reference is not a new claim.
-	claim := next.Spec.ByoMachineRef != nil && !apiequality.Semantic.DeepEqual(old.Spec.ByoMachineRef, next.Spec.ByoMachineRef)
 	specChanged := !apiequality.Semantic.DeepEqual(old.Spec, next.Spec)
 	if !changed && !specChanged {
 		return nil
 	}
-	deny := func(message string) *admission.Response {
-		res := admission.Denied(message)
-		return &res
-	}
 	ns, err := PlacementNamespace(ctx, v.reader, req.Namespace)
 	if err != nil {
-		res := admission.Errored(http.StatusServiceUnavailable, err)
-		return &res
+		response := admission.Errored(http.StatusServiceUnavailable, err)
+		return &response
 	}
+	claim := next.Spec.ByoMachineRef != nil && !apiequality.Semantic.DeepEqual(old.Spec.ByoMachineRef, next.Spec.ByoMachineRef)
 	if changed {
-		if req.SubResource != "" || !placementAdmin(req) || claim || ns.Labels[PlacementMode] != "true" {
-			return deny("placement changes require a separate administrator write in a placement namespace")
-		}
-		if placementPresent(next) {
-			if old.Spec.ByoMachineRef != nil || next.Spec.ByoMachineRef != nil {
-				return deny("only a free host may be authorized for placement")
-			}
-			if _, err := decodePlacement(next, ns); err != nil {
-				return deny(err.Error())
-			}
+		if response := verifyPlacementWrite(req, old, next, ns, claim); response != nil {
+			return response
 		}
 	}
-	if ns.Labels[PlacementMode] != "true" && !placementPresent(old) && !placementPresent(next) {
+	if ns.Labels[PlacementMode] != PlacementModeEnabled && !placementPresent(old) && !placementPresent(next) {
 		return nil
 	}
-	if specChanged && (isHost(req) || req.SubResource != "" || v.claimUser == "" || req.UserInfo.Username != v.claimUser) {
-		// In-place upgrade has its own existing protected spec contract.
-		before, after := old.Spec, next.Spec
-		before.InPlaceUpgrade, after.InPlaceUpgrade = nil, nil
-		if !apiequality.Semantic.DeepEqual(before, after) {
-			return deny("only the native controller may update protected host claim fields")
+	native := v.isNativePlacementWriter(req)
+	// In-place upgrade has its own existing protected spec contract.
+	before, after := old.Spec, next.Spec
+	before.InPlaceUpgrade, after.InPlaceUpgrade = nil, nil
+	if !native && !apiequality.Semantic.DeepEqual(before, after) {
+		return placementDenial("only the native controller may update protected host claim fields")
+	}
+	if claim {
+		return v.verifyPlacementClaim(ctx, old, next, ns)
+	}
+	return nil
+}
+
+func (v *ByoHostValidator) isNativePlacementWriter(req *admission.Request) bool {
+	return !isHost(req) && req.SubResource == "" && v.claimUser != "" && req.UserInfo.Username == v.claimUser
+}
+
+func verifyPlacementWrite(req *admission.Request, old, next *ByoHost, ns *corev1.Namespace, claim bool) *admission.Response {
+	if req.SubResource != "" || !placementAdmin(req) || claim || ns.Labels[PlacementMode] != PlacementModeEnabled {
+		return placementDenial("placement changes require a separate administrator write in a placement namespace")
+	}
+	if placementPresent(next) {
+		if old.Spec.ByoMachineRef != nil || next.Spec.ByoMachineRef != nil {
+			return placementDenial("only a free host may be authorized for placement")
+		}
+		if _, err := decodePlacement(next, ns); err != nil {
+			return placementDenial(err.Error())
 		}
 	}
-	if !claim {
-		return nil
-	}
-	if isHost(req) || req.SubResource != "" || v.claimUser == "" || req.UserInfo.Username != v.claimUser ||
-		old.Spec.ByoMachineRef != nil || old.UID == "" || old.UID != next.UID {
-		return deny("protected claims require the native controller and a free host")
+	return nil
+}
+
+const placementSecretKind = "Secret"
+
+func (v *ByoHostValidator) verifyPlacementClaim(ctx context.Context, old, next *ByoHost, ns *corev1.Namespace) *admission.Response {
+	if old.Spec.ByoMachineRef != nil || old.UID == "" || old.UID != next.UID {
+		return placementDenial("protected claims require a free host")
 	}
 	ref := next.Spec.ByoMachineRef
 	bm := &ByoMachine{}
-	if err := v.reader.Get(ctx, client.ObjectKey{Namespace: req.Namespace, Name: ref.Name}, bm); err != nil {
-		return deny(fmt.Sprintf("cannot verify claim consumer: %v", err))
+	if err := v.reader.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: ref.Name}, bm); err != nil {
+		return placementDenial(fmt.Sprintf("cannot verify claim consumer: %v", err))
 	}
 	consumer, err := ResolvePlacementConsumer(ctx, v.reader, ns, bm)
 	if err != nil || ref.UID != bm.UID || !consumer.Allows(old, ns) {
-		return deny("claim does not match the authorized host and live CAPI owner chain")
+		return placementDenial("claim does not match the authorized host and live CAPI owner chain")
 	}
 	selector, err := metav1.LabelSelectorAsSelector(bm.Spec.Selector)
 	if err != nil || !selector.Matches(labels.Set(old.Labels)) {
-		return deny("host does not match the live ByoMachine selector")
+		return placementDenial("host does not match the live ByoMachine selector")
 	}
 	secret := next.Spec.BootstrapSecret
-	if secret == nil || secret.Kind != "Secret" || secret.Namespace != ns.Name || secret.Name != consumer.BootstrapSecret {
-		return deny("bootstrap Secret differs from the verified Machine")
+	if secret == nil || secret.Kind != placementSecretKind || secret.Namespace != ns.Name || secret.Name != consumer.BootstrapSecret {
+		return placementDenial("bootstrap Secret differs from the verified Machine")
 	}
 	return nil
 }

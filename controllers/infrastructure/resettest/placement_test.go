@@ -27,6 +27,7 @@ import (
 	"github.com/openkubes/ok-baremetal-byoh/test/builder"
 )
 
+//nolint:funlen // Run the two independent scopes and races against the same disposable API server.
 func TestPlacementNativeClaimAndFencing(t *testing.T) {
 	s := start(t, true)
 	g := NewWithT(t)
@@ -38,7 +39,7 @@ func TestPlacementNativeClaimAndFencing(t *testing.T) {
 		if namespaceName == "placement-b" {
 			role, invalidRole = invalidRole, role
 		}
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespaceName, Labels: map[string]string{byoh.PlacementMode: "true"}}}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespaceName, Labels: map[string]string{byoh.PlacementMode: byoh.PlacementModeEnabled}}}
 		g.Eventually(func() error { return s.admin.Create(s.ctx, ns) }).Should(Succeed())
 		withoutMode := ns.DeepCopy()
 		delete(withoutMode.Labels, byoh.PlacementMode)
@@ -117,8 +118,8 @@ func TestPlacementNativeClaimAndFencing(t *testing.T) {
 		agentConfig := rest.CopyConfig(s.config)
 		agentConfig.Impersonate = rest.ImpersonationConfig{UserName: byoh.HostUsername(ns.Name, name),
 			Groups: []string{"system:masters", byoh.HostsGroup}}
-		agent, err := client.New(agentConfig, client.Options{Scheme: s.admin.Scheme()})
-		g.Expect(err).NotTo(HaveOccurred())
+		agent, clientErr := client.New(agentConfig, client.Options{Scheme: s.admin.Scheme()})
+		g.Expect(clientErr).NotTo(HaveOccurred())
 		spoof := builder.ByoHost(ns.Name, name).WithLabels(bm.Spec.Selector.MatchLabels).Build()
 		spoof.Name = name
 		g.Expect(agent.Create(s.ctx, spoof)).To(MatchError(ContainSubstring("registered host UID")))

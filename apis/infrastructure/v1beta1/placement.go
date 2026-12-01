@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,6 +18,7 @@ import (
 )
 
 const (
+	PlacementModeEnabled   = "true"
 	PlacementMode          = "byoh.infrastructure.cluster.x-k8s.io/placement-required"
 	PlacementGeneration    = "byoh.infrastructure.cluster.x-k8s.io/placement-generation"
 	PlacementRole          = "byoh.infrastructure.cluster.x-k8s.io/placement-role"
@@ -45,7 +45,7 @@ func placementPresent(host *ByoHost) bool {
 
 func decodePlacement(host *ByoHost, ns *corev1.Namespace) (Placement, error) {
 	var p Placement
-	if ns.Labels[PlacementMode] != "true" || !ns.DeletionTimestamp.IsZero() ||
+	if ns.Labels[PlacementMode] != PlacementModeEnabled || !ns.DeletionTimestamp.IsZero() ||
 		host.Namespace != ns.Name || !host.DeletionTimestamp.IsZero() {
 		return p, fmt.Errorf("host is outside an active placement namespace")
 	}
@@ -55,15 +55,20 @@ func decodePlacement(host *ByoHost, ns *corev1.Namespace) (Placement, error) {
 	}
 	// The encoding is canonical so unknown or duplicate keys cannot be interpreted differently.
 	canonical, err := json.Marshal(p)
-	if err != nil || string(canonical) != raw || p.HostUID == "" || p.HostUID != string(host.UID) ||
-		p.NamespaceUID == "" || p.NamespaceUID != string(ns.UID) || p.ClusterUID == "" ||
-		p.Generation == "" || len(validation.IsValidLabelValue(p.Generation)) != 0 ||
-		p.Generation != host.Labels[PlacementGeneration] || p.Role != host.Labels[PlacementRole] ||
-		(p.Role != workerRole && p.Role != controlPlaneRole) {
+	if err != nil || string(canonical) != raw || !p.matchesHost(host, ns) {
 		return p, fmt.Errorf("placement authorization differs from host identity or labels")
 	}
 	return p, nil
 }
+
+func (p *Placement) matchesHost(host *ByoHost, ns *corev1.Namespace) bool {
+	return p.HostUID != "" && p.HostUID == string(host.UID) && p.NamespaceUID != "" &&
+		p.NamespaceUID == string(ns.UID) && p.ClusterUID != "" && p.Generation != "" &&
+		len(validation.IsValidLabelValue(p.Generation)) == 0 && p.Generation == host.Labels[PlacementGeneration] &&
+		p.Role == host.Labels[PlacementRole] && validPlacementRole(p.Role)
+}
+
+func validPlacementRole(role string) bool { return role == workerRole || role == controlPlaneRole }
 
 func PlacementNamespace(ctx context.Context, reader client.Reader, namespace string) (*corev1.Namespace, error) {
 	ns := &corev1.Namespace{}
@@ -77,13 +82,13 @@ type PlacementConsumer struct {
 	NamespaceUID, ClusterUID, Generation, Role, BootstrapSecret string
 }
 
-func (c PlacementConsumer) Allows(host *ByoHost, ns *corev1.Namespace) bool {
+func (c *PlacementConsumer) Allows(host *ByoHost, ns *corev1.Namespace) bool {
 	p, err := decodePlacement(host, ns)
 	return err == nil && p.NamespaceUID == c.NamespaceUID && p.ClusterUID == c.ClusterUID &&
 		p.Generation == c.Generation && p.Role == c.Role
 }
 
-func ownerGroup(ref metav1.OwnerReference, group, kind string) bool {
+func ownerGroup(ref *metav1.OwnerReference, group, kind string) bool {
 	gv, err := schema.ParseGroupVersion(ref.APIVersion)
 	return err == nil && gv.Group == group && ref.Kind == kind && ref.Name != "" && ref.UID != ""
 }
@@ -92,7 +97,7 @@ func ownedBy(obj client.Object, group, kind string, parent client.Object) bool {
 	count := 0
 	for _, ref := range obj.GetOwnerReferences() {
 		if ref.Kind == kind {
-			if !ownerGroup(ref, group, kind) || ref.Name != parent.GetName() || ref.UID != parent.GetUID() {
+			if !ownerGroup(&ref, group, kind) || ref.Name != parent.GetName() || ref.UID != parent.GetUID() {
 				return false
 			}
 			count++
@@ -103,12 +108,12 @@ func ownedBy(obj client.Object, group, kind string, parent client.Object) bool {
 
 func readController(ctx context.Context, reader client.Reader, obj client.Object, group, kind string) (*unstructured.Unstructured, error) {
 	ref := metav1.GetControllerOf(obj)
-	if ref == nil || !ownerGroup(*ref, group, kind) {
+	if ref == nil || !ownerGroup(ref, group, kind) {
 		return nil, fmt.Errorf("invalid %s controller reference", kind)
 	}
-	version := strings.SplitN(ref.APIVersion, "/", 2)[1]
+	gv, _ := schema.ParseGroupVersion(ref.APIVersion)
 	parent := &unstructured.Unstructured{}
-	parent.SetGroupVersionKind(schema.GroupVersionKind{Group: group, Version: version, Kind: kind})
+	parent.SetGroupVersionKind(schema.GroupVersionKind{Group: group, Version: gv.Version, Kind: kind})
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: ref.Name}, parent); err != nil {
 		return nil, err
 	}
@@ -129,31 +134,13 @@ func ResolvePlacementConsumer(ctx context.Context, reader client.Reader, ns *cor
 		return c, fmt.Errorf("protected claims require a placement role and generation selector")
 	}
 	c.Generation, c.Role = selector.MatchLabels[PlacementGeneration], selector.MatchLabels[PlacementRole]
-	if c.Generation == "" || (c.Role != controlPlaneRole && c.Role != workerRole) {
+	if c.Generation == "" || !validPlacementRole(c.Role) {
 		return c, fmt.Errorf("invalid consumer placement selector")
 	}
 
-	const capiGroup = "cluster.x-k8s.io"
-	const cpGroup = "controlplane.cluster.x-k8s.io"
-	machine := &capi.Machine{}
-	for _, ref := range bm.OwnerReferences {
-		if ownerGroup(ref, capiGroup, "Machine") {
-			machine.Name = ref.Name
-			break
-		}
-	}
-	if machine.Name == "" {
-		return c, fmt.Errorf("consumer lacks a Machine owner")
-	}
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: bm.Namespace, Name: machine.Name}, machine); err != nil {
+	machine, err := readPlacementMachine(ctx, reader, bm)
+	if err != nil {
 		return c, err
-	}
-	infra := machine.Spec.InfrastructureRef
-	if !ownedBy(bm, capiGroup, "Machine", machine) || !machine.DeletionTimestamp.IsZero() ||
-		infra.Name != bm.Name || infra.Kind != "ByoMachine" || infra.APIGroup != GroupVersion.Group ||
-		machine.Spec.ClusterName == "" || machine.Spec.Bootstrap.DataSecretName == nil ||
-		*machine.Spec.Bootstrap.DataSecretName == "" {
-		return c, fmt.Errorf("consumer does not match the live Machine and its infrastructure reference")
 	}
 	cluster := &capi.Cluster{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: bm.Namespace, Name: machine.Spec.ClusterName}, cluster); err != nil {
@@ -163,30 +150,64 @@ func ResolvePlacementConsumer(ctx context.Context, reader client.Reader, ns *cor
 		bm.Labels[capi.ClusterNameLabel] != cluster.Name {
 		return c, fmt.Errorf("consumer lacks a live managed topology Cluster")
 	}
-	if c.Role == controlPlaneRole {
+	if err := verifyPlacementOwner(ctx, reader, machine, cluster, c.Role); err != nil {
+		return c, err
+	}
+	c.NamespaceUID, c.ClusterUID, c.BootstrapSecret = string(ns.UID), string(cluster.UID), *machine.Spec.Bootstrap.DataSecretName
+	return c, nil
+}
+
+const capiGroup = "cluster.x-k8s.io"
+const cpGroup = "controlplane.cluster.x-k8s.io"
+
+func readPlacementMachine(ctx context.Context, reader client.Reader, bm *ByoMachine) (*capi.Machine, error) {
+	machine := &capi.Machine{}
+	for _, ref := range bm.OwnerReferences {
+		if ownerGroup(&ref, capiGroup, "Machine") {
+			machine.Name = ref.Name
+			break
+		}
+	}
+	if machine.Name == "" {
+		return nil, fmt.Errorf("consumer lacks a Machine owner")
+	}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: bm.Namespace, Name: machine.Name}, machine); err != nil {
+		return nil, err
+	}
+	infra := machine.Spec.InfrastructureRef
+	if !ownedBy(bm, capiGroup, "Machine", machine) || !machine.DeletionTimestamp.IsZero() ||
+		infra.Name != bm.Name || infra.Kind != "ByoMachine" || infra.APIGroup != GroupVersion.Group ||
+		machine.Spec.ClusterName == "" || machine.Spec.Bootstrap.DataSecretName == nil ||
+		*machine.Spec.Bootstrap.DataSecretName == "" {
+		return nil, fmt.Errorf("consumer does not match the live Machine and its infrastructure reference")
+	}
+	return machine, nil
+}
+
+func verifyPlacementOwner(ctx context.Context, reader client.Reader, machine *capi.Machine, cluster *capi.Cluster, role string) error {
+	if role == controlPlaneRole {
 		parent, err := readController(ctx, reader, machine, cpGroup, "KubeadmControlPlane")
 		if err != nil {
-			return c, err
+			return err
 		}
 		ref := cluster.Spec.ControlPlaneRef
 		if ref.Name != parent.GetName() || ref.Kind != "KubeadmControlPlane" || ref.APIGroup != cpGroup ||
 			!ownedBy(parent, capiGroup, "Cluster", cluster) {
-			return c, fmt.Errorf("control-plane owner differs from Cluster topology")
+			return fmt.Errorf("control-plane owner differs from Cluster topology")
 		}
-	} else {
-		ms, err := readController(ctx, reader, machine, capiGroup, "MachineSet")
-		if err != nil {
-			return c, err
-		}
-		md, err := readController(ctx, reader, ms, capiGroup, "MachineDeployment")
-		if err != nil {
-			return c, err
-		}
-		clusterName, found, err := unstructured.NestedString(md.Object, "spec", "clusterName")
-		if err != nil || !found || clusterName != cluster.Name || !ownedBy(md, capiGroup, "Cluster", cluster) {
-			return c, fmt.Errorf("worker owner differs from Cluster topology")
-		}
+		return nil
 	}
-	c.NamespaceUID, c.ClusterUID, c.BootstrapSecret = string(ns.UID), string(cluster.UID), *machine.Spec.Bootstrap.DataSecretName
-	return c, nil
+	ms, err := readController(ctx, reader, machine, capiGroup, "MachineSet")
+	if err != nil {
+		return err
+	}
+	md, err := readController(ctx, reader, ms, capiGroup, "MachineDeployment")
+	if err != nil {
+		return err
+	}
+	clusterName, found, err := unstructured.NestedString(md.Object, "spec", "clusterName")
+	if err != nil || !found || clusterName != cluster.Name || !ownedBy(md, capiGroup, "Cluster", cluster) {
+		return fmt.Errorf("worker owner differs from Cluster topology")
+	}
+	return nil
 }

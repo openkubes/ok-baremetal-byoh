@@ -662,22 +662,22 @@ func (r *ByoMachineReconciler) attachByoHost(ctx context.Context, machineScope *
 
 	protected := false
 	if r.PlacementReader != nil {
-		ns, err := infrav1.PlacementNamespace(ctx, r.PlacementReader, machineScope.ByoMachine.Namespace)
-		if err != nil {
-			return ctrl.Result{}, err
+		ns, readErr := infrav1.PlacementNamespace(ctx, r.PlacementReader, machineScope.ByoMachine.Namespace)
+		if readErr != nil {
+			return ctrl.Result{}, readErr
 		}
-		protected = ns.Labels[infrav1.PlacementMode] == "true"
+		protected = ns.Labels[infrav1.PlacementMode] == infrav1.PlacementModeEnabled
 		if protected {
 			live := &infrav1.ByoMachine{}
-			if err := r.PlacementReader.Get(ctx, client.ObjectKeyFromObject(machineScope.ByoMachine), live); err != nil {
-				return ctrl.Result{}, err
+			if readErr := r.PlacementReader.Get(ctx, client.ObjectKeyFromObject(machineScope.ByoMachine), live); readErr != nil {
+				return ctrl.Result{}, readErr
 			}
 			if live.UID != machineScope.ByoMachine.UID || live.ResourceVersion != machineScope.ByoMachine.ResourceVersion {
 				return ctrl.Result{RequeueAfter: claimConflictRequeueAfter}, nil
 			}
-			consumer, err := infrav1.ResolvePlacementConsumer(ctx, r.PlacementReader, ns, live)
-			if err != nil {
-				return ctrl.Result{}, err
+			consumer, resolveErr := infrav1.ResolvePlacementConsumer(ctx, r.PlacementReader, ns, live)
+			if resolveErr != nil {
+				return ctrl.Result{}, resolveErr
 			}
 			if consumer.ClusterUID != string(machineScope.Cluster.UID) ||
 				consumer.BootstrapSecret != *machineScope.Machine.Spec.Bootstrap.DataSecretName {
@@ -723,15 +723,21 @@ func (r *ByoMachineReconciler) attachByoHost(ctx context.Context, machineScope *
 	// when the host has changed since it was read, for example when another
 	// ByoMachine has claimed it. Without the lock, the last patch would win,
 	// and two ByoMachines would take the same host.
-	var patch client.Patch = client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+	patch := client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
 	if protected {
-		data, err := json.Marshal([]map[string]any{
-			{"op": "test", "path": "/metadata/uid", "value": base.UID},
-			{"op": "test", "path": "/metadata/resourceVersion", "value": base.ResourceVersion},
-			{"op": "replace", "path": "/spec", "value": host.Spec},
+		type patchOperation struct {
+			Operation string `json:"op"`
+			Path      string `json:"path"`
+			Value     any    `json:"value"`
+		}
+		const test = "test"
+		data, encodeErr := json.Marshal([]patchOperation{
+			{Operation: test, Path: "/metadata/uid", Value: base.UID},
+			{Operation: test, Path: "/metadata/resourceVersion", Value: base.ResourceVersion},
+			{Operation: "replace", Path: "/spec", Value: host.Spec},
 		})
-		if err != nil {
-			return ctrl.Result{}, err
+		if encodeErr != nil {
+			return ctrl.Result{}, encodeErr
 		}
 		patch = client.RawPatch(types.JSONPatchType, data)
 	}

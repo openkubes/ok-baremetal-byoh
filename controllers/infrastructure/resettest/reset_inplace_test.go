@@ -36,7 +36,6 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
-	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	infrav1 "github.com/openkubes/ok-baremetal-byoh/apis/infrastructure/v1beta1"
 	controllers "github.com/openkubes/ok-baremetal-byoh/controllers/infrastructure"
@@ -96,8 +95,8 @@ func start(t *testing.T, placement ...bool) *suite {
 		WebhookInstallOptions: envtest.WebhookInstallOptions{ValidatingWebhooks: []*admissionregistrationv1.ValidatingWebhookConfiguration{byoHostWebhook()}},
 	}
 	if len(placement) != 0 && placement[0] {
-		controlPlaneCRDs, err := crds.ClusterAPIKubeadmControlPlaneDir()
-		g.Expect(err).NotTo(HaveOccurred())
+		controlPlaneCRDs, resolveErr := crds.ClusterAPIKubeadmControlPlaneDir()
+		g.Expect(resolveErr).NotTo(HaveOccurred())
 		env.CRDDirectoryPaths = append(env.CRDDirectoryPaths, controlPlaneCRDs)
 		configuration := env.WebhookInstallOptions.ValidatingWebhooks[0]
 		configuration.Webhooks = append(configuration.Webhooks, admissionregistrationv1.ValidatingWebhook{
@@ -141,7 +140,7 @@ func start(t *testing.T, placement ...bool) *suite {
 	if len(placement) != 0 && placement[0] {
 		validator.WithPlacement(mgr.GetAPIReader(), "admin")
 		mgr.GetWebhookServer().Register("/validate-byoh-placement-namespace", &webhook.Admission{
-			Handler: admission.HandlerFunc(validator.PlacementNamespaceAdmission),
+			Handler: validator,
 		})
 	}
 	mgr.GetWebhookServer().Register(webhookPath, &webhook.Admission{Handler: validator})

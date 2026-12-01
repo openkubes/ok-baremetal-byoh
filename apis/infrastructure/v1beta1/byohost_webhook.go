@@ -91,6 +91,9 @@ func HostCSRName(namespace, name string) string {
 //
 //nolint:gocritic
 func (v *ByoHostValidator) Handle(ctx context.Context, req admission.Request) admission.Response {
+	if req.Resource.Resource == "namespaces" {
+		return v.placementNamespaceAdmission(&req)
+	}
 	var response admission.Response
 
 	switch req.Operation {
@@ -144,7 +147,7 @@ func (v *ByoHostValidator) handleCreate(ctx context.Context, req *admission.Requ
 		if err != nil {
 			return admission.Errored(http.StatusServiceUnavailable, err)
 		}
-		if ns.Labels[PlacementMode] == "true" {
+		if ns.Labels[PlacementMode] == PlacementModeEnabled {
 			return admission.Denied("a protected host cannot be created with a claim")
 		}
 	}
