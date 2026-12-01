@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Runs only in the independently approved signing environment.
+set +x +a
 set -euo pipefail
 umask 077
+# Keep secrets in this shell until the authenticated request or signing process needs them.
+export -n WP4_STAGE_USER WP4_STAGE_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 
 repository=openkubes/ok-baremetal-byoh
 workflow=.github/workflows/wp4-sign-release.yml
@@ -99,15 +102,25 @@ esac
    ${GITHUB_RUN_ID:-} =~ $number_pattern && ${GITHUB_RUN_ATTEMPT:-} =~ $number_pattern &&
    -n ${WP4_STAGE_USER:-} && -n ${WP4_STAGE_TOKEN:-} ]] || stop 'private exchange is not configured'
 
+valid_stage_credentials() {
+  local LC_ALL=C
+  [[ $WP4_STAGE_USER != *:* && $WP4_STAGE_USER != *[![:print:]]* &&
+     $WP4_STAGE_TOKEN != *[![:print:]]* ]]
+}
+valid_stage_credentials || stop 'invalid private exchange credentials'
+
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 mkdir home offline-home
 exchange="https://gitlab.com/api/v4/projects/$WP4_STAGE_PROJECT_ID/packages/generic/wp4-signing-stage/$exchange_version"
 curl_private() {
-  curl --silent --show-error --proto '=https' --proto-redir '=https' --tlsv1.2 \
-    --connect-timeout 10 --max-time 120 --max-filesize 160000000 \
-    --user "$WP4_STAGE_USER:$WP4_STAGE_TOKEN" "$@"
+  local credentials="$WP4_STAGE_USER:$WP4_STAGE_TOKEN"
+  credentials=${credentials//\\/\\\\}
+  credentials=${credentials//\"/\\\"}
+  printf 'user = "%s"\n' "$credentials" |
+    curl --disable --config - --silent --show-error --proto '=https' --proto-redir '=https' --tlsv1.2 \
+      --connect-timeout 10 --max-time 120 --max-filesize 160000000 "$@"
 }
 return_private() {
   local name=$1 status
@@ -153,11 +166,17 @@ check_absent "$output"
 chmod 0755 cosign-linux-amd64
 [[ -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]] ||
   stop 'GitHub OIDC is not available'
-env -i HOME="$work/home" PATH=/usr/bin:/bin LC_ALL=C GITHUB_ACTIONS=true \
-  ACTIONS_ID_TOKEN_REQUEST_TOKEN="$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-  ACTIONS_ID_TOKEN_REQUEST_URL="$ACTIONS_ID_TOKEN_REQUEST_URL" \
-  ./cosign-linux-amd64 sign-blob --yes \
-  --signing-config signing-config.json --trusted-root trusted-root.json --bundle "$output" release.json
+# Hand OIDC values to the clean signing environment without putting them in argv.
+printf '%s\0%s\0' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" |
+  env -i HOME="$work/home" PATH=/usr/bin:/bin LC_ALL=C GITHUB_ACTIONS=true \
+    bash -c '
+      set -eu
+      IFS= read -r -d "" ACTIONS_ID_TOKEN_REQUEST_TOKEN
+      IFS= read -r -d "" ACTIONS_ID_TOKEN_REQUEST_URL
+      export ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+      exec "$@" </dev/null
+    ' bash ./cosign-linux-amd64 sign-blob --yes \
+    --signing-config signing-config.json --trusted-root trusted-root.json --bundle "$output" release.json
 
 # Verify with no network or ambient token before returning the private bundle.
 sudo -n unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
