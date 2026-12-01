@@ -1,0 +1,80 @@
+name: WP4 detached producer signing
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Prepare an unsigned assembly receipt or sign an independently approved record
+        required: true
+        type: choice
+        options:
+          - prepare
+          - sign
+        default: prepare
+      record_sha256:
+        description: SHA-256 of the approved draft (prepare) or final record (sign), without prefix
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: wp4-detached-producer-signer
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: inputs.operation == 'prepare' && github.repository == 'openkubes/ok-baremetal-byoh' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: wp4-producer-release
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the exact producer revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Bind the qualified unsigned draft to this assembly run
+        shell: bash
+        env:
+          REQUESTED_RECORD_SHA256: ${{ inputs.record_sha256 }}
+          WP4_PREPARATION_ENABLED: ${{ vars.WP4_PREPARATION_ENABLED }}
+          WP4_APPROVED_WORKFLOW_SHA: ${{ vars.WP4_APPROVED_WORKFLOW_SHA }}
+          WP4_QUALIFIED_DRAFT_SHA256: ${{ vars.WP4_QUALIFIED_DRAFT_SHA256 }}
+          WP4_STAGE_PROJECT_ID: ${{ vars.WP4_STAGE_PROJECT_ID }}
+          WP4_STAGE_USER: ${{ secrets.WP4_STAGE_USER }}
+          WP4_STAGE_TOKEN: ${{ secrets.WP4_STAGE_TOKEN }}
+        run: bash hack/release/wp4-sign-release.sh --prepare
+
+  sign:
+    if: inputs.operation == 'sign' && github.repository == 'openkubes/ok-baremetal-byoh' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: wp4-producer-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out the exact signer revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Sign and return the detached bundle to private staging
+        shell: bash
+        env:
+          REQUESTED_RECORD_SHA256: ${{ inputs.record_sha256 }}
+          WP4_SIGNING_ENABLED: ${{ vars.WP4_SIGNING_ENABLED }}
+          WP4_APPROVED_WORKFLOW_SHA: ${{ vars.WP4_APPROVED_WORKFLOW_SHA }}
+          WP4_APPROVED_RECORD_SHA256: ${{ vars.WP4_APPROVED_RECORD_SHA256 }}
+          WP4_QUALIFIED_DRAFT_SHA256: ${{ vars.WP4_QUALIFIED_DRAFT_SHA256 }}
+          WP4_APPROVED_POLICY_ID: ${{ vars.WP4_APPROVED_POLICY_ID }}
+          WP4_TRUSTED_ROOT_SHA256: ${{ vars.WP4_TRUSTED_ROOT_SHA256 }}
+          WP4_SIGNING_CONFIG_SHA256: ${{ vars.WP4_SIGNING_CONFIG_SHA256 }}
+          WP4_COSIGN_SHA256: ${{ vars.WP4_COSIGN_SHA256 }}
+          WP4_STAGE_PROJECT_ID: ${{ vars.WP4_STAGE_PROJECT_ID }}
+          WP4_STAGE_USER: ${{ secrets.WP4_STAGE_USER }}
+          WP4_STAGE_TOKEN: ${{ secrets.WP4_STAGE_TOKEN }}
+        run: bash hack/release/wp4-sign-release.sh
