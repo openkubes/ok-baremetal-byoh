@@ -44,6 +44,16 @@ func TestPlacementNativeClaimAndFencing(t *testing.T) {
 		withoutMode := ns.DeepCopy()
 		delete(withoutMode.Labels, byoh.PlacementMode)
 		g.Expect(s.admin.Update(s.ctx, withoutMode)).To(MatchError(ContainSubstring("placement mode is immutable")))
+		for _, subresource := range []string{"status", "finalize"} {
+			withoutMode := ns.DeepCopy()
+			delete(withoutMode.Labels, byoh.PlacementMode)
+			err := s.admin.SubResource(subresource).Update(s.ctx, withoutMode)
+			if err != nil {
+				g.Expect(err).To(MatchError(ContainSubstring("placement mode is immutable")))
+			}
+			g.Expect(s.admin.Get(s.ctx, client.ObjectKeyFromObject(ns), ns)).To(Succeed())
+			g.Expect(ns.Labels[byoh.PlacementMode]).To(Equal(byoh.PlacementModeEnabled))
+		}
 
 		infra := builder.ByoCluster(ns.Name, "workload").Build()
 		g.Expect(s.admin.Create(s.ctx, infra)).To(Succeed())

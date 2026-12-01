@@ -159,7 +159,9 @@ var _ = BeforeSuite(func() {
 	Host3K8sClient, err = client.New(host3.Config(), client.Options{Scheme: scheme.Scheme})
 	Expect(err).NotTo(HaveOccurred())
 
-	mgr.GetWebhookServer().Register("/validate-infrastructure-cluster-x-k8s-io-v1beta1-byohost", &webhook.Admission{Handler: byohv1beta1.NewByoHostValidator(scheme.Scheme)})
+	validator := byohv1beta1.NewByoHostValidator(scheme.Scheme)
+	mgr.GetWebhookServer().Register("/validate-infrastructure-cluster-x-k8s-io-v1beta1-byohost", &webhook.Admission{Handler: validator})
+	mgr.GetWebhookServer().Register("/validate-byoh-placement-namespace", &webhook.Admission{Handler: validator})
 
 	err = (&byohv1beta1.BootstrapKubeconfig{}).SetupWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())

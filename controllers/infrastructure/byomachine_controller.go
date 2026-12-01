@@ -660,38 +660,11 @@ func (r *ByoMachineReconciler) attachByoHost(ctx context.Context, machineScope *
 		return ctrl.Result{}, err
 	}
 
-	protected := false
-	if r.PlacementReader != nil {
-		ns, readErr := infrav1.PlacementNamespace(ctx, r.PlacementReader, machineScope.ByoMachine.Namespace)
-		if readErr != nil {
-			return ctrl.Result{}, readErr
-		}
-		protected = ns.Labels[infrav1.PlacementMode] == infrav1.PlacementModeEnabled
-		if protected {
-			live := &infrav1.ByoMachine{}
-			if readErr := r.PlacementReader.Get(ctx, client.ObjectKeyFromObject(machineScope.ByoMachine), live); readErr != nil {
-				return ctrl.Result{}, readErr
-			}
-			if live.UID != machineScope.ByoMachine.UID || live.ResourceVersion != machineScope.ByoMachine.ResourceVersion {
-				return ctrl.Result{RequeueAfter: claimConflictRequeueAfter}, nil
-			}
-			consumer, resolveErr := infrav1.ResolvePlacementConsumer(ctx, r.PlacementReader, ns, live)
-			if resolveErr != nil {
-				return ctrl.Result{}, resolveErr
-			}
-			if consumer.ClusterUID != string(machineScope.Cluster.UID) ||
-				consumer.BootstrapSecret != *machineScope.Machine.Spec.Bootstrap.DataSecretName {
-				return ctrl.Result{RequeueAfter: claimConflictRequeueAfter}, nil
-			}
-			eligible := hostsList.Items[:0]
-			for i := range hostsList.Items {
-				if consumer.Allows(&hostsList.Items[i], ns) {
-					eligible = append(eligible, hostsList.Items[i])
-				}
-			}
-			hostsList.Items = eligible
-		}
+	candidates, protected, err := r.placementCandidates(ctx, machineScope, hostsList.Items)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
+	hostsList.Items = candidates
 	if len(hostsList.Items) == 0 {
 		logger.Info("No hosts found, waiting..")
 		r.Recorder.Eventf(machineScope.ByoMachine, nil, corev1.EventTypeWarning, "ByoHostSelectionFailed", "AttachByoHost", "No available ByoHost")
@@ -754,6 +727,41 @@ func (r *ByoMachineReconciler) attachByoHost(ctx context.Context, machineScope *
 	logger.Info("Successfully attached Byohost", "byohost", host.Name)
 	machineScope.ByoHost = &host
 	return ctrl.Result{}, nil
+}
+
+func (r *ByoMachineReconciler) placementCandidates(ctx context.Context, scope *byoMachineScope, candidates []infrav1.ByoHost) ([]infrav1.ByoHost, bool, error) {
+	if r.PlacementReader == nil {
+		return candidates, false, nil
+	}
+	ns, err := infrav1.PlacementNamespace(ctx, r.PlacementReader, scope.ByoMachine.Namespace)
+	if err != nil {
+		return nil, false, err
+	}
+	if ns.Labels[infrav1.PlacementMode] != infrav1.PlacementModeEnabled {
+		return candidates, false, nil
+	}
+	live := &infrav1.ByoMachine{}
+	if readErr := r.PlacementReader.Get(ctx, client.ObjectKeyFromObject(scope.ByoMachine), live); readErr != nil {
+		return nil, true, readErr
+	}
+	if live.UID != scope.ByoMachine.UID || live.ResourceVersion != scope.ByoMachine.ResourceVersion {
+		return nil, true, nil
+	}
+	consumer, err := infrav1.ResolvePlacementConsumer(ctx, r.PlacementReader, ns, live)
+	if err != nil {
+		return nil, true, err
+	}
+	if consumer.ClusterUID != string(scope.Cluster.UID) ||
+		consumer.BootstrapSecret != *scope.Machine.Spec.Bootstrap.DataSecretName {
+		return nil, true, nil
+	}
+	eligible := candidates[:0]
+	for i := range candidates {
+		if consumer.Allows(&candidates[i], ns) {
+			eligible = append(eligible, candidates[i])
+		}
+	}
+	return eligible, true, nil
 }
 
 // ByoHostToByoMachine is a handler.MapFunc that returns a reconciliation

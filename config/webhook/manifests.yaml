@@ -66,4 +66,6 @@ webhooks:
     - UPDATE
     resources:
     - namespaces
+    - namespaces/status
+    - namespaces/finalize
   sideEffects: None
