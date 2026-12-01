@@ -14,21 +14,31 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
+//+kubebuilder:webhook:path=/validate-byoh-placement-namespace,mutating=false,failurePolicy=fail,sideEffects=None,groups="",resources=namespaces,verbs=create;update,versions=v1,name=vplacementnamespace.byoh.cluster.x-k8s.io,admissionReviewVersions=v1
 //+kubebuilder:webhook:path=/validate-infrastructure-cluster-x-k8s-io-v1beta1-byohost,mutating=false,failurePolicy=fail,sideEffects=None,groups=infrastructure.cluster.x-k8s.io,resources=byohosts;byohosts/status,verbs=create;update;delete,versions=v1beta1,name=vbyohost.kb.io,admissionReviewVersions={v1,v1beta1}
 
 // +k8s:deepcopy-gen=false
 // ByoHostValidator validates ByoHosts
 type ByoHostValidator struct {
-	decoder admission.Decoder
+	decoder   admission.Decoder
+	reader    client.Reader
+	claimUser string
 }
 
 // NewByoHostValidator returns a ByoHostValidator that decodes the objects in
 // admission requests with the given scheme.
 func NewByoHostValidator(scheme *runtime.Scheme) *ByoHostValidator {
 	return &ByoHostValidator{decoder: admission.NewDecoder(scheme)}
+}
+
+// WithPlacement configures authoritative reads and the exact native claim writer.
+func (v *ByoHostValidator) WithPlacement(reader client.Reader, claimUser string) *ByoHostValidator {
+	v.reader, v.claimUser = reader, claimUser
+	return v
 }
 
 const (
@@ -85,9 +95,9 @@ func (v *ByoHostValidator) Handle(ctx context.Context, req admission.Request) ad
 
 	switch req.Operation {
 	case v1.Create:
-		response = v.handleCreate(&req)
+		response = v.handleCreate(ctx, &req)
 	case v1.Update:
-		response = v.handleUpdate(&req)
+		response = v.handleUpdate(ctx, &req)
 	case v1.Delete:
 		response = v.handleDelete(&req)
 	default:
@@ -121,11 +131,24 @@ func verb(req *admission.Request) string {
 	return strings.ToLower(string(req.Operation))
 }
 
-func (v *ByoHostValidator) handleCreate(req *admission.Request) admission.Response {
+func (v *ByoHostValidator) handleCreate(ctx context.Context, req *admission.Request) admission.Response {
 	byoHost := &ByoHost{}
 	if err := v.decoder.Decode(*req, byoHost); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
+	if placementPresent(byoHost) {
+		return admission.Denied("placement authorization requires a registered host UID")
+	}
+	if v.reader != nil && byoHost.Spec.ByoMachineRef != nil && !isHost(req) {
+		ns, err := PlacementNamespace(ctx, v.reader, req.Namespace)
+		if err != nil {
+			return admission.Errored(http.StatusServiceUnavailable, err)
+		}
+		if ns.Labels[PlacementMode] == "true" {
+			return admission.Denied("a protected host cannot be created with a claim")
+		}
+	}
+
 	if !isHost(req) {
 		if errs := ValidateInPlaceUpgradeRequest(&byoHost.Spec); len(errs) > 0 {
 			return admission.Denied(fmt.Sprintf("cannot create ByoHost %s/%s: %s", byoHost.Namespace, byoHost.Name, errs.ToAggregate().Error()))
@@ -141,7 +164,7 @@ func (v *ByoHostValidator) handleCreate(req *admission.Request) admission.Respon
 	return admission.Allowed("")
 }
 
-func (v *ByoHostValidator) handleUpdate(req *admission.Request) admission.Response {
+func (v *ByoHostValidator) handleUpdate(ctx context.Context, req *admission.Request) admission.Response {
 	byoHost := &ByoHost{}
 	if err := v.decoder.Decode(*req, byoHost); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
@@ -150,6 +173,12 @@ func (v *ByoHostValidator) handleUpdate(req *admission.Request) admission.Respon
 	if err := v.decoder.DecodeRaw(req.OldObject, oldHost); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
+	if v.reader != nil {
+		if response := v.validatePlacementUpdate(ctx, req, oldHost, byoHost); response != nil {
+			return *response
+		}
+	}
+
 	if !isHost(req) {
 		// Only a spec update changes spec.inPlaceUpgrade; RBAC decides who
 		// may make it (docs/inplace-upgrade.md).

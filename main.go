@@ -24,6 +24,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	byohcontrollers "github.com/openkubes/ok-baremetal-byoh/controllers/infrastructure"
 	noreplacement "github.com/openkubes/ok-baremetal-byoh/internal/safety/noreplacement"
@@ -157,6 +158,7 @@ func main() {
 
 	if err = (&byohcontrollers.ByoMachineReconciler{
 		Client:                  mgr.GetClient(),
+		PlacementReader:         mgr.GetAPIReader(),
 		Scheme:                  mgr.GetScheme(),
 		ClusterCache:            clusterCache,
 		Recorder:                mgr.GetEventRecorder("byomachine-controller"),
@@ -221,7 +223,13 @@ func main() {
 		)
 	}
 
-	mgr.GetWebhookServer().Register("/validate-infrastructure-cluster-x-k8s-io-v1beta1-byohost", &webhook.Admission{Handler: infrastructurev1beta1.NewByoHostValidator(mgr.GetScheme())})
+	claimUser := ""
+	if namespace, account := os.Getenv("BYOH_POD_NAMESPACE"), os.Getenv("BYOH_SERVICE_ACCOUNT"); namespace != "" && account != "" {
+		claimUser = "system:serviceaccount:" + namespace + ":" + account
+	}
+	hostValidator := infrastructurev1beta1.NewByoHostValidator(mgr.GetScheme()).WithPlacement(mgr.GetAPIReader(), claimUser)
+	mgr.GetWebhookServer().Register("/validate-infrastructure-cluster-x-k8s-io-v1beta1-byohost", &webhook.Admission{Handler: hostValidator})
+	mgr.GetWebhookServer().Register("/validate-byoh-placement-namespace", &webhook.Admission{Handler: admission.HandlerFunc(hostValidator.PlacementNamespaceAdmission)})
 
 	if err = (&byohcontrollers.BootstrapKubeconfigReconciler{
 		Client: mgr.GetClient(),

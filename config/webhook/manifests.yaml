@@ -47,3 +47,23 @@ webhooks:
     - byohosts
     - byohosts/status
   sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
+      path: /validate-byoh-placement-namespace
+  failurePolicy: Fail
+  name: vplacementnamespace.byoh.cluster.x-k8s.io
+  rules:
+  - apiGroups:
+    - ""
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - namespaces
+  sideEffects: None
