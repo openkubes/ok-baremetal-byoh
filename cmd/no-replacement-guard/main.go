@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 
+	infrav1 "github.com/openkubes/ok-baremetal-byoh/apis/infrastructure/v1beta1"
 	noreplacement "github.com/openkubes/ok-baremetal-byoh/internal/safety/noreplacement"
 
 	corev1 "k8s.io/api/core/v1"
@@ -40,6 +41,10 @@ func run() error {
 		return fmt.Errorf("register CAPI scheme: %w", err)
 	}
 
+	if err := infrav1.AddToScheme(scheme); err != nil {
+		return fmt.Errorf("register BYOH scheme: %w", err)
+	}
+
 	mgr, err := ctrl.NewManager(
 		ctrl.GetConfigOrDie(),
 		ctrl.Options{
@@ -69,6 +74,11 @@ func run() error {
 
 	if guards == nil {
 		return fmt.Errorf("guard handlers are unavailable")
+	}
+
+	if err := guards.SetProtectedScale(mgr.GetAPIReader(), mgr.GetClient(),
+		os.Getenv("BYOH_SCALE_CAPI_USER"), os.Getenv("BYOH_SCALE_PROVIDER_USER"), os.Getenv("BYOH_SCALE_CLAIM_USER")); err != nil {
+		return fmt.Errorf("configure protected scale admission: %w", err)
 	}
 
 	ws := mgr.GetWebhookServer()
