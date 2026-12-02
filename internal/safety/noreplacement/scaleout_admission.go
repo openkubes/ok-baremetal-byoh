@@ -183,5 +183,22 @@ func (a *scaleOutAdmission) replicas(ctx context.Context, req *admission.Request
 	if next.GetKind() == string(TargetMachineSet) && *live.deploy.Spec.Replicas != live.grant.Target {
 		return deny("MachineDeployment has not reached the authorized replicas")
 	}
+	// CAPI's topology SSA probe adds this transient annotation only to the
+	// AdmissionReview's new object. Keep persisted updates and every other
+	// metadata field subject to the original exact comparison.
+	if dryRun(req) && next.GetKind() == string(TargetMachineDeployment) {
+		marker := clusterv1.TopologyDryRunAnnotation
+		oldAnnotations, annotations := old.GetAnnotations(), next.GetAnnotations()
+		if _, persisted := oldAnnotations[marker]; !persisted {
+			if value, present := annotations[marker]; present && value == "" {
+				next = next.DeepCopy()
+				delete(annotations, marker)
+				if len(annotations) == 0 && oldAnnotations == nil {
+					annotations = nil
+				}
+				next.SetAnnotations(annotations)
+			}
+		}
+	}
 	return a.finish(live, VerifyScaleOutReplicas(live.grant, live.scope, live.baseline, old, next, a.now()))
 }

@@ -245,6 +245,49 @@ func TestScaleOutLiveScope(t *testing.T) {
 			replicaRequest.Name, replicaRequest.Operation = obj.GetName(), admissionv1.Update
 			checkExpiry(kind+" replicas", client.ObjectKeyFromObject(fixture["cluster"]), "",
 				func() Decision { return handler.replicas(ctx, &replicaRequest, reg, oldReplicas, newReplicas) })
+			for _, tc := range []struct {
+				name        string
+				dryRun      bool
+				markerValue string
+				change      func(*unstructured.Unstructured)
+				otherActor  bool
+				allow       bool
+			}{
+				{name: "native topology probe", dryRun: true, allow: kind == "MachineDeployment"},
+				{name: "persisted write"},
+				{name: "other principal", dryRun: true, otherActor: true},
+				{name: "unexpected marker value", dryRun: true, markerValue: "unexpected"},
+				{name: "other annotation", dryRun: true, change: func(obj *unstructured.Unstructured) {
+					annotations := obj.GetAnnotations()
+					annotations["example.org/other"] = "changed"
+					obj.SetAnnotations(annotations)
+				}},
+				{name: "changed ownership", dryRun: true, change: func(obj *unstructured.Unstructured) {
+					obj.SetOwnerReferences(nil)
+				}},
+				{name: "changed UID", dryRun: true, change: func(obj *unstructured.Unstructured) {
+					obj.SetUID("replacement")
+				}},
+			} {
+				t.Run(kind+"/"+tc.name, func(t *testing.T) {
+					req := replicaRequest
+					req.DryRun = &tc.dryRun
+					if tc.otherActor {
+						req.UserInfo.Username = "unrelated-operator"
+					}
+					next := newReplicas.DeepCopy()
+					next.SetAnnotations(map[string]string{clusterv1.TopologyDryRunAnnotation: tc.markerValue})
+					if tc.change != nil {
+						tc.change(next)
+					}
+					if decision := handler.replicas(ctx, &req, reg, oldReplicas, next); decision.Allowed != tc.allow {
+						t.Fatalf("got %+v, want allowed=%v", decision, tc.allow)
+					}
+					if _, present := next.GetAnnotations()[clusterv1.TopologyDryRunAnnotation]; !present {
+						t.Fatal("admission modified the request object")
+					}
+				})
+			}
 		}
 		for _, kind := range []string{"KubeadmConfig", "ByoMachine"} {
 			obj := fixture[kind]
@@ -436,6 +479,28 @@ func TestScaleOutLiveScope(t *testing.T) {
 		hostRequest = update(nextHost, installed, handler.byohUser)
 		checkExpiry("host installation reference", client.ObjectKeyFromObject(installer), "",
 			func() Decision { return handler.hostJoin(ctx, &hostRequest, reg, nextHost, installed) })
+		unstructured.RemoveNestedField(installer.Object, "status", "installationSecret", "kind")
+		if err := r.Update(ctx, installer); err != nil {
+			t.Fatal(err)
+		}
+		nativeInstall := installed.DeepCopy()
+		nativeInstall.Spec.InstallationSecret.Kind = ""
+		for _, tc := range []struct {
+			ref   *corev1.ObjectReference
+			allow bool
+		}{
+			{ref: nativeInstall.Spec.InstallationSecret, allow: true},
+			{ref: installed.Spec.InstallationSecret},
+			{ref: &corev1.ObjectReference{Namespace: ns, Name: "unrelated-installation"}},
+			{ref: &corev1.ObjectReference{Namespace: "sibling", Name: worker + "-installation"}},
+		} {
+			candidate := nativeInstall.DeepCopy()
+			candidate.Spec.InstallationSecret = tc.ref
+			req := update(nextHost, candidate, handler.byohUser)
+			if decision := handler.hostJoin(ctx, &req, reg, nextHost, candidate); decision.Allowed != tc.allow {
+				t.Fatalf("installation ref %+v: got %+v, want allowed=%v", tc.ref, decision, tc.allow)
+			}
+		}
 	})
 
 }

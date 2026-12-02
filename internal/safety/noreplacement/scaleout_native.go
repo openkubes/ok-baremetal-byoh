@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
@@ -35,7 +37,7 @@ func VerifyScaleOutReplicas(grant ScaleOutGrant, scope ScaleOutScope, baseline [
 		!old.GetDeletionTimestamp().IsZero() || !next.GetDeletionTimestamp().IsZero() ||
 		!reflect.DeepEqual(old.GetOwnerReferences(), next.GetOwnerReferences()) ||
 		!reflect.DeepEqual(old.GetLabels(), next.GetLabels()) ||
-		!reflect.DeepEqual(old.GetAnnotations(), next.GetAnnotations()) ||
+		!scaleReplicaAnnotationsMatch(grant, old, next) ||
 		!reflect.DeepEqual(old.GetFinalizers(), next.GetFinalizers()) {
 		return deny("scale-out child identity or ownership changed")
 	}
@@ -61,6 +63,26 @@ func VerifyScaleOutReplicas(grant ScaleOutGrant, scope ScaleOutScope, baseline [
 		return deny("scale-out may change only child replicas")
 	}
 	return allow()
+}
+
+func scaleReplicaAnnotationsMatch(grant ScaleOutGrant, old, next *unstructured.Unstructured) bool {
+	before, after := old.GetAnnotations(), next.GetAnnotations()
+	if reflect.DeepEqual(before, after) {
+		return true
+	}
+	if old.GetKind() != string(TargetMachineSet) {
+		return false
+	}
+	// CAPI's native MachineDeployment controller updates both counts when
+	// scaling a MachineSet. The protected path permits only zero surge.
+	current, target := strconv.Itoa(int(grant.Current)), strconv.Itoa(int(grant.Target))
+	for _, key := range []string{clusterv1.DesiredReplicasAnnotation, clusterv1.MaxReplicasAnnotation} {
+		if before[key] != current || after[key] != target {
+			return false
+		}
+		before[key] = target
+	}
+	return reflect.DeepEqual(before, after)
 }
 
 func scaleBaselineMatches(grant ScaleOutGrant, live []types.UID) bool {
@@ -109,6 +131,11 @@ func ScaleOutClaimForMachine(req admission.Request, capiUser string, scope Scale
 	expected.ClusterName = set.Spec.ClusterName
 	expected.InfrastructureRef = machine.Spec.InfrastructureRef
 	expected.Bootstrap.ConfigRef = machine.Spec.Bootstrap.ConfigRef
+	// CAPI v1.14.4 defaults this field on Machine admission, not on the
+	// MachineSet template. An explicit template value still has to match.
+	if expected.Deletion.NodeDeletionTimeoutSeconds == nil && machine.Spec.Deletion.NodeDeletionTimeoutSeconds != nil {
+		expected.Deletion.NodeDeletionTimeoutSeconds = ptr.To(int32(10))
+	}
 	if !reflect.DeepEqual(*expected, machine.Spec) {
 		return ScaleOutClaim{}, errors.New("scale-out Machine spec diverges from the native MachineSet template")
 	}
