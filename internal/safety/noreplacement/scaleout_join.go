@@ -9,7 +9,6 @@ import (
 	"errors"
 	"reflect"
 	"strings"
-	"time"
 
 	infrav1 "github.com/openkubes/ok-baremetal-byoh/apis/infrastructure/v1beta1"
 	corev1 "k8s.io/api/core/v1"
@@ -23,7 +22,7 @@ func (a *scaleOutAdmission) joining(ctx context.Context, req *admission.Request,
 	if user == "" || req.UserInfo.Username != user || req.SubResource != "" {
 		return nil, errors.New("join requires the verified native controller principal")
 	}
-	return readScaleOutLive(ctx, a.reader, req.Namespace, reg, time.Now(), true)
+	return readScaleOutLive(ctx, a.reader, req.Namespace, reg, a.now(), true)
 }
 
 func (a *scaleOutAdmission) joinedClones(ctx context.Context, live *scaleOutLive) (*unstructured.Unstructured, *infrav1.ByoMachine, error) {
@@ -61,7 +60,7 @@ func (a *scaleOutAdmission) machineJoin(ctx context.Context, req *admission.Requ
 	if ref != nil && ref.UID == live.claim.InfraUID && ref.Name == live.claim.Name && scaleProviderID(infra.Spec.ProviderID, live.host.Name) {
 		providerID = infra.Spec.ProviderID
 	}
-	return verifyScaleOutMachineJoin(live.claim, old, next, &secret, providerID)
+	return a.finish(live, verifyScaleOutMachineJoin(live.claim, old, next, &secret, providerID))
 }
 
 func (a *scaleOutAdmission) hostJoin(ctx context.Context, req *admission.Request, reg NamespaceRegistration, old, next *infrav1.ByoHost) Decision {
@@ -109,7 +108,7 @@ func (a *scaleOutAdmission) hostJoin(ctx context.Context, req *admission.Request
 		!reflect.DeepEqual(old.Finalizers, next.Finalizers) {
 		return deny("BYOH join update changes fields beyond the native attachment or installation reference")
 	}
-	return allow()
+	return a.finish(live, allow())
 }
 
 func (a *scaleOutAdmission) joinInstaller(ctx context.Context, live *scaleOutLive, infra *infrav1.ByoMachine) (*infrav1.K8sInstallerConfig, error) {
@@ -144,7 +143,7 @@ func (a *scaleOutAdmission) infraJoin(ctx context.Context, req *admission.Reques
 		if err != nil {
 			return deny(err.Error())
 		}
-		return verifyScaleOutCloneOwner(live.claim, live.set, live.machine, old, next)
+		return a.finish(live, verifyScaleOutCloneOwner(live.claim, live.set, live.machine, old, next))
 	}
 	live, err := a.joining(ctx, req, reg, a.byohUser)
 	if err != nil {
@@ -179,7 +178,7 @@ func (a *scaleOutAdmission) infraJoin(ctx context.Context, req *admission.Reques
 	if !reflect.DeepEqual(expected.Object, actual.Object) {
 		return deny("native ByoMachine join may only set its finalizer or original host provider ID")
 	}
-	return allow()
+	return a.finish(live, allow())
 }
 
 func decodeScaleHosts(req *admission.Request) (*infrav1.ByoHost, *infrav1.ByoHost, error) {

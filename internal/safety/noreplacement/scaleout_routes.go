@@ -21,27 +21,34 @@ import (
 
 var scaleControllerUser = regexp.MustCompile(`^system:serviceaccount:[a-z0-9][a-z0-9-]*:[a-z0-9][a-z0-9-]*$`)
 
-// SetProtectedScale is only called by the standalone Guard. The three
+// SetProtectedScale is only called by the standalone Guard. The four
 // principals are separate and must be configured together. Patch permission
 // is supplied per operation on the single grant, never in the Guard's ClusterRole.
-func (g *InPlaceGuards) SetProtectedScale(reader client.Reader, writer client.Writer, capiUser, byohUser, claimUser string) error {
-	if capiUser == "" && byohUser == "" && claimUser == "" {
+func (g *InPlaceGuards) SetProtectedScale(reader client.Reader, writer client.Writer, capiUser, byohUser, bootstrapUser, claimUser string) error {
+	if capiUser == "" && byohUser == "" && bootstrapUser == "" && claimUser == "" {
 		return nil
 	}
 	if reader == nil || writer == nil || !scaleControllerUser.MatchString(capiUser) ||
 		!scaleControllerUser.MatchString(byohUser) || !scaleControllerUser.MatchString(claimUser) ||
+		!scaleControllerUser.MatchString(bootstrapUser) || bootstrapUser == claimUser || bootstrapUser == capiUser ||
+		bootstrapUser == byohUser || g.Grant.actors.resolve(bootstrapUser) != ActorOther ||
 		capiUser == byohUser || byohUser == claimUser || capiUser == claimUser ||
 		g.Grant.actors.resolve(claimUser) != ActorOther ||
 		g.Grant.actors.resolve(capiUser) != ActorOther || g.Grant.actors.resolve(byohUser) != ActorOther {
-		return fmt.Errorf("scale requires three distinct native principals outside the operator grant roles")
+		return fmt.Errorf("scale requires four distinct native principals outside the operator grant roles")
 	}
-	scale := &scaleOutAdmission{reader: reader, claimWriter: writer, capiUser: capiUser, byohUser: byohUser}
+	scale := &scaleOutAdmission{reader: reader, claimWriter: writer, capiUser: capiUser, byohUser: byohUser, bootstrapUser: bootstrapUser}
 	g.Machine.scale, g.MachineSet.scale, g.ByoMachine.scale, g.Intent.scale = scale, scale, scale, scale
 	g.Grant.scaleOutClaimUser = claimUser
 	return nil
 }
 
 func (a *scaleOutAdmission) aux(ctx context.Context, req *admission.Request, reg NamespaceRegistration) Decision {
+	if req.SubResource == "status" && req.Operation == admissionv1.Update &&
+		req.Resource.Group == "bootstrap.cluster.x-k8s.io" && req.Resource.Version == "v1beta2" &&
+		req.Resource.Resource == "kubeadmconfigs" {
+		return a.bootstrapPublished(ctx, req, reg)
+	}
 	if req.SubResource != "" {
 		return deny("unsupported join subresource")
 	}
@@ -102,6 +109,9 @@ func (a *scaleOutAdmission) bootstrapOwnerUpdate(ctx context.Context, req *admis
 	if decision := stableClone(req); decision.Allowed {
 		return decision
 	}
+	if req.UserInfo.Username == a.bootstrapUser && a.bootstrapUser != "" {
+		return a.bootstrapDiscovery(ctx, req, reg)
+	}
 	live, err := a.joining(ctx, req, reg, a.capiUser)
 	if err != nil {
 		return deny(err.Error())
@@ -110,7 +120,7 @@ func (a *scaleOutAdmission) bootstrapOwnerUpdate(ctx context.Context, req *admis
 	if old.UnmarshalJSON(req.OldObject.Raw) != nil || next.UnmarshalJSON(req.Object.Raw) != nil {
 		return deny("invalid native bootstrap owner handoff")
 	}
-	return verifyScaleOutCloneOwner(live.claim, live.set, live.machine, old, next)
+	return a.finish(live, verifyScaleOutCloneOwner(live.claim, live.set, live.machine, old, next))
 }
 
 func (a *scaleOutAdmission) installerCreate(ctx context.Context, req *admission.Request, reg NamespaceRegistration) Decision {
@@ -144,7 +154,7 @@ func (a *scaleOutAdmission) installerCreate(ctx context.Context, req *admission.
 		next.Labels[clusterv1.ClusterNameLabel] != live.cluster.Name || next.Annotations[infrav1.K8sVersionAnnotation] != version {
 		return deny("installer CREATE diverges from its native verified template and version")
 	}
-	return allow()
+	return a.finish(live, allow())
 }
 
 func (a *scaleOutAdmission) installerUpdate(ctx context.Context, req *admission.Request, reg NamespaceRegistration) Decision {
@@ -176,5 +186,5 @@ func (a *scaleOutAdmission) installerUpdate(ctx context.Context, req *admission.
 	if !reflect.DeepEqual(old.Object, next.Object) {
 		return deny("native installer update may only add the pinned finalizer")
 	}
-	return allow()
+	return a.finish(live, allow())
 }

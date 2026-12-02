@@ -5,9 +5,14 @@ package admissiontest_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,16 +29,32 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
+	certutil "k8s.io/client-go/util/cert"
+	bootapi "sigs.k8s.io/cluster-api/api/bootstrap/kubeadm/v1beta2"
 	capi "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	"sigs.k8s.io/cluster-api/bootstrap/kubeadm/pkg/locking"
+	cabpk "sigs.k8s.io/cluster-api/bootstrap/kubeadm/reconcilers/kubeadmconfig"
+	"sigs.k8s.io/cluster-api/controllers/clustercache"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 )
 
 // TestScaleJoinAdmissionChain uses the production Guard handlers and webhook
-// manifest against disposable API storage. It drives controller-shaped writes
-// directly. Node installation and native controller reconciliation are separate.
+// manifest against disposable API storage. CABPK itself generates the discovery
+// fields and publishes bootstrap data. The host and remaining controller writes are fixtures.
 func TestScaleJoinAdmissionChain(t *testing.T) {
+	for _, reject := range []bool{false, true} {
+		name := "native-discovery"
+		if reject {
+			name = "fenced-before-native-discovery"
+		}
+		t.Run(name, func(t *testing.T) { testScaleJoinAdmissionChain(t, reject) })
+	}
+}
+
+func testScaleJoinAdmissionChain(t *testing.T, reject bool) {
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -49,13 +70,14 @@ func TestScaleJoinAdmissionChain(t *testing.T) {
 		ErrorIfCRDPathMissing: true, WebhookInstallOptions: envtest.WebhookInstallOptions{
 			Paths: []string{filepath.Join(config, "inplace", "base", "webhooks.yaml")},
 		}}
+	env.ControlPlane.GetAPIServer().Configure().Set("enable-bootstrap-token-auth", "true")
 	cfg, err := env.Start()
 	check(err)
 	t.Cleanup(func() { check(env.Stop()) })
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, rbacv1.AddToScheme, byoh.AddToScheme, capi.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, rbacv1.AddToScheme, byoh.AddToScheme, capi.AddToScheme, bootapi.AddToScheme} {
 		check(add(scheme))
 	}
 	admin, err := client.New(cfg, client.Options{Scheme: scheme})
@@ -72,11 +94,12 @@ func TestScaleJoinAdmissionChain(t *testing.T) {
 		return c
 	}
 	const (
-		ns       = "scale-join"
-		sys      = "okx-lifecycle-system"
-		native   = "system:serviceaccount:capi-system:capi-manager"
-		provider = "system:serviceaccount:byoh-system:byoh-controller-manager"
-		claimSA  = "system:serviceaccount:guard:guard"
+		ns          = "scale-join"
+		sys         = "okx-lifecycle-system"
+		native      = "system:serviceaccount:capi-system:capi-manager"
+		provider    = "system:serviceaccount:byoh-system:byoh-controller-manager"
+		claimSA     = "system:serviceaccount:guard:guard"
+		bootstrapSA = "system:serviceaccount:capi-kubeadm-bootstrap-system:capi-kubeadm-bootstrap-manager"
 	)
 	generation, run, plan := strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 64)
 	create := func(o client.Object) { t.Helper(); check(admin.Create(ctx, o)) }
@@ -87,11 +110,28 @@ func TestScaleJoinAdmissionChain(t *testing.T) {
 	check(admin.Get(ctx, client.ObjectKey{Name: "kube-system"}, mgmt))
 	meta := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: ns} }
 	cluster := &capi.Cluster{ObjectMeta: meta("join"), Spec: capi.ClusterSpec{
+		ControlPlaneEndpoint: capi.APIEndpoint{Host: "192.0.2.17", Port: 6443},
 		Topology: capi.Topology{Version: "v1.36.6", ClassRef: capi.ClusterClassRef{Name: "c"},
 			Workers: capi.WorkersTopology{MachineDeployments: []capi.MachineDeploymentTopology{{Name: "w", Class: "worker", Replicas: ptr(int32(2))}}}},
 	}}
 	cluster.Labels = map[string]string{"ok-lab.kubernauts.io/provision-run": generation}
 	create(cluster)
+	cluster.Status.Initialization.InfrastructureProvisioned = ptr(true)
+	cluster.Status.Conditions = []metav1.Condition{{Type: capi.ClusterControlPlaneInitializedCondition, Status: metav1.ConditionTrue,
+		Reason: "FixtureInitialized", LastTransitionTime: metav1.Now()}}
+	check(admin.Status().Update(ctx, cluster))
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	check(err)
+	cert, err := certutil.NewSelfSignedCACert(certutil.Config{CommonName: "isolated workload CA"}, key)
+	check(err)
+	keyRaw, err := x509.MarshalPKCS8PrivateKey(key)
+	check(err)
+	caPin := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	create(&corev1.Secret{ObjectMeta: meta(cluster.Name + "-ca"), Data: map[string][]byte{
+		"tls.crt": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}),
+		"tls.key": pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyRaw}),
+	}})
+
 	owner := func(o client.Object, kind string, controller bool) []metav1.OwnerReference {
 		ref := metav1.OwnerReference{Kind: kind, Name: o.GetName(), UID: o.GetUID(), APIVersion: capi.GroupVersion.String()}
 		if controller {
@@ -204,7 +244,7 @@ func TestScaleJoinAdmissionChain(t *testing.T) {
 		Grant:      guard.NewGrantConfigMapAdmissionHandler(guard.GuardActors{}),
 		Namespace:  guard.NewNamespaceAdmissionHandler(regs),
 	}
-	check(handlers.SetProtectedScale(admin, actor(claimSA), native, provider, claimSA))
+	check(handlers.SetProtectedScale(admin, actor(claimSA), native, provider, bootstrapSA, claimSA))
 	opts := &env.WebhookInstallOptions
 	server := webhook.NewServer(webhook.Options{Host: opts.LocalServingHost, Port: opts.LocalServingPort, CertDir: opts.LocalServingCertDir})
 	server.Register(guard.MachineAdmissionPath, &webhook.Admission{Handler: handlers.Machine})
@@ -281,8 +321,66 @@ func TestScaleJoinAdmissionChain(t *testing.T) {
 	bm.OwnerReferences = owner(worker, "Machine", true)
 	check(capiClient.Update(ctx, boot))
 	check(capiClient.Update(ctx, bm))
-	check(unstructured.SetNestedField(boot.Object, "worker", "status", "dataSecretName"))
-	check(capiClient.Status().Update(ctx, boot))
+	bootstrapClient := actor(bootstrapSA)
+	reconciler := cabpk.Reconciler{Client: bootstrapClient, SecretCachingClient: bootstrapClient, APIReader: bootstrapClient,
+		ClusterCache:    clustercache.NewFakeClusterCache(admin, client.ObjectKeyFromObject(cluster)),
+		KubeadmInitLock: locking.NewControlPlaneInitMutex(bootstrapClient), TokenTTL: cabpk.DefaultTokenTTL}
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(boot)}
+	// Native reconciliation initializes the Paused condition before generating data.
+	_, err = reconciler.Reconcile(ctx, request)
+	check(err)
+	if reject {
+		slot.Data["phase"] = "indeterminate"
+		check(admin.Update(ctx, slot))
+	}
+	_, err = reconciler.Reconcile(ctx, request)
+	if reject {
+		deny(err)
+	} else {
+		check(err)
+	}
+	check(admin.Get(ctx, request.NamespacedName, boot))
+	discovery, _, err := unstructured.NestedMap(boot.Object, "spec", "joinConfiguration", "discovery", "bootstrapToken")
+	check(err)
+	published, _, err := unstructured.NestedString(boot.Object, "status", "dataSecretName")
+	check(err)
+	data := &corev1.Secret{}
+	// Native CABPK writes bootstrap data before attempting its spec/status patches.
+	check(admin.Get(ctx, request.NamespacedName, data))
+	if len(data.OwnerReferences) != 1 || data.OwnerReferences[0].UID != boot.GetUID() {
+		t.Fatal("CABPK data Secret is outside the original clone")
+	}
+	tokens := &corev1.SecretList{}
+	check(admin.List(ctx, tokens, client.InNamespace("kube-system")))
+	var minted *corev1.Secret
+	for i := range tokens.Items {
+		if tokens.Items[i].Type == "bootstrap.kubernetes.io/token" {
+			if minted != nil {
+				t.Fatal("isolated reconciler minted more than one token")
+			}
+			minted = &tokens.Items[i]
+		}
+	}
+	if minted == nil {
+		t.Fatal("actual CABPK did not mint a workload bootstrap credential")
+	}
+	token := string(minted.Data["token-id"]) + "." + string(minted.Data["token-secret"])
+	if reject {
+		if len(discovery) != 0 || published != "" {
+			t.Fatal("a denied discovery became usable through bootstrap status")
+		}
+		verifyBootstrapTokenCleanup(t, ctx, cfg, admin, minted, token)
+		uid, rv := data.UID, data.ResourceVersion
+		check(admin.Delete(ctx, data, client.Preconditions{UID: &uid, ResourceVersion: &rv}))
+		if err := admin.Get(ctx, request.NamespacedName, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("isolated CABPK data Secret cleanup was not confirmed: %v", err)
+		}
+		return
+	}
+	if published != "worker" || discovery["apiServerEndpoint"] != cluster.Spec.ControlPlaneEndpoint.String() ||
+		discovery["token"] != token || !strings.Contains(string(data.Data["value"]), hex.EncodeToString(caPin[:])) {
+		t.Fatal("CABPK did not persist the verified discovery or data reference")
+	}
 	worker.Spec.Bootstrap.DataSecretName = ptr("worker")
 	check(capiClient.Update(ctx, worker))
 	host.Spec.ByoMachineRef = &byoh.ByoMachineReference{Name: bm.Name, UID: bm.UID}
@@ -315,6 +413,14 @@ func TestScaleJoinAdmissionChain(t *testing.T) {
 	if original.UID != originalUID || siblingMachine.UID != siblingUID {
 		t.Fatal("baseline or sibling identity changed")
 	}
+	worker.Status.NodeRef.Name = "isolated-node"
+	check(admin.Status().Update(ctx, worker))
+	verifyBootstrapTokenCleanup(t, ctx, cfg, admin, minted, token)
+	_, err = reconciler.Reconcile(ctx, request)
+	check(err)
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(minted), &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("CABPK recreated the token after the NodeRef appeared: %v", err)
+	}
 	slot.Data = map[string]string{"phase": "idle", "managementUID": string(mgmt.UID)}
 	check(admin.Update(ctx, slot))
 	check(admin.Delete(ctx, claimBinding))
@@ -338,4 +444,53 @@ func TestScaleJoinAdmissionChain(t *testing.T) {
 	rebind.Spec.ByoMachineRef = nil
 	deny(byohClient.Update(ctx, rebind))
 	deny(capiClient.Delete(ctx, siblingMachine))
+}
+
+// The fixture is the only token issuer in its isolated workload namespace.
+// Production cannot infer token ownership from a cluster-wide listing.
+func verifyBootstrapTokenCleanup(t *testing.T, ctx context.Context, cfg *rest.Config, admin client.Client, tokenSecret *corev1.Secret, token string) {
+	t.Helper()
+	tokenConfig := rest.AnonymousClientConfig(cfg)
+	tokenConfig.BearerToken = token
+	tokenClient, err := client.New(tokenConfig, client.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := func() error { return tokenClient.Get(ctx, client.ObjectKey{Name: "kube-system"}, &corev1.Namespace{}) }
+	deadline, err := time.Parse(time.RFC3339, string(tokenSecret.Data["expiration"]))
+	if err != nil || !time.Now().Before(deadline) {
+		t.Fatal("CABPK test token did not have a future expiration")
+	}
+	for err := probe(); !apierrors.IsForbidden(err); err = probe() {
+		if err != nil && !apierrors.IsUnauthorized(err) {
+			t.Fatalf("unexpected token authentication result: %v", err)
+		}
+		if err := waitBootstrapCache(ctx); err != nil {
+			t.Fatal("issued bootstrap token never authenticated")
+		}
+	}
+	uid, rv := tokenSecret.UID, tokenSecret.ResourceVersion
+	if err := admin.Delete(ctx, tokenSecret, client.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil {
+		t.Fatal(err)
+	}
+	for err := probe(); !apierrors.IsUnauthorized(err); err = probe() {
+		if err != nil && !apierrors.IsForbidden(err) {
+			t.Fatalf("unexpected token revocation result: %v", err)
+		}
+		if err := waitBootstrapCache(ctx); err != nil {
+			t.Fatal("revoked bootstrap token did not return HTTP 401")
+		}
+	}
+	if !time.Now().Before(deadline) {
+		t.Fatal("bootstrap authentication denial was observed after expiry")
+	}
+}
+
+func waitBootstrapCache(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(100 * time.Millisecond):
+		return nil
+	}
 }

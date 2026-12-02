@@ -81,6 +81,11 @@ webhooks:
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["kubeadmconfigs"]
         scope: Namespaced
+      - apiGroups: ["bootstrap.cluster.x-k8s.io"]
+        apiVersions: ["v1beta2"]
+        operations: ["UPDATE"]
+        resources: ["kubeadmconfigs/status"]
+        scope: Namespaced
       - apiGroups: ["infrastructure.cluster.x-k8s.io"]
         apiVersions: ["v1beta1"]
         operations: ["CREATE", "UPDATE", "DELETE"]

@@ -23,10 +23,26 @@ import (
 )
 
 type scaleOutAdmission struct {
-	reader      client.Reader
-	claimWriter client.Writer
-	capiUser    string
-	byohUser    string
+	reader        client.Reader
+	claimWriter   client.Writer
+	capiUser      string
+	byohUser      string
+	bootstrapUser string
+	clock         func() time.Time
+}
+
+func (a *scaleOutAdmission) now() time.Time {
+	if a.clock != nil {
+		return a.clock()
+	}
+	return time.Now()
+}
+
+func (a *scaleOutAdmission) finish(live *scaleOutLive, decision Decision) Decision {
+	if decision.Allowed && !live.grant.validAt(a.now()) {
+		return deny("original scale grant expired during admission")
+	}
+	return decision
 }
 
 func (a *scaleOutAdmission) active(ctx context.Context) (bool, error) {
@@ -41,7 +57,7 @@ func (a *scaleOutAdmission) live(ctx context.Context, req *admission.Request, re
 	if a.capiUser == "" || req.UserInfo.Username != a.capiUser || req.SubResource != "" {
 		return nil, fmt.Errorf("scale admission requires the native CAPI principal")
 	}
-	return readScaleOutLive(ctx, a.reader, req.Namespace, reg, time.Now(), false)
+	return readScaleOutLive(ctx, a.reader, req.Namespace, reg, a.now(), false)
 }
 
 func (a *scaleOutAdmission) machineCreate(ctx context.Context, req *admission.Request, reg NamespaceRegistration) Decision {
@@ -67,10 +83,10 @@ func (a *scaleOutAdmission) machineCreate(ctx context.Context, req *admission.Re
 	if err != nil {
 		return deny(err.Error())
 	}
-	if err := ClaimScaleOutMachine(ctx, a.claimWriter, live.record, live.scope, req.Namespace, claim, dryRun(req), time.Now()); err != nil {
+	if err := ClaimScaleOutMachine(ctx, a.claimWriter, live.record, live.scope, req.Namespace, claim, dryRun(req), a.now()); err != nil {
 		return deny(err.Error())
 	}
-	return allow()
+	return a.finish(live, allow())
 }
 
 func scaleObject(group, version, kind string) *unstructured.Unstructured {
@@ -153,7 +169,7 @@ func (a *scaleOutAdmission) cloneCreate(ctx context.Context, req *admission.Requ
 	if err := a.verifyPrerequisite(ctx, live, clone); err != nil {
 		return deny(err.Error())
 	}
-	return allow()
+	return a.finish(live, allow())
 }
 
 func (a *scaleOutAdmission) replicas(ctx context.Context, req *admission.Request, reg NamespaceRegistration, old, next *unstructured.Unstructured) Decision {
@@ -167,5 +183,5 @@ func (a *scaleOutAdmission) replicas(ctx context.Context, req *admission.Request
 	if next.GetKind() == string(TargetMachineSet) && *live.deploy.Spec.Replicas != live.grant.Target {
 		return deny("MachineDeployment has not reached the authorized replicas")
 	}
-	return VerifyScaleOutReplicas(live.grant, live.scope, live.baseline, old, next, time.Now())
+	return a.finish(live, VerifyScaleOutReplicas(live.grant, live.scope, live.baseline, old, next, a.now()))
 }

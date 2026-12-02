@@ -77,7 +77,7 @@ func run() error {
 	}
 
 	if err := guards.SetProtectedScale(mgr.GetAPIReader(), mgr.GetClient(),
-		os.Getenv("BYOH_SCALE_CAPI_USER"), os.Getenv("BYOH_SCALE_PROVIDER_USER"), os.Getenv("BYOH_SCALE_CLAIM_USER")); err != nil {
+		os.Getenv("BYOH_SCALE_CAPI_USER"), os.Getenv("BYOH_SCALE_PROVIDER_USER"), os.Getenv("BYOH_SCALE_BOOTSTRAP_USER"), os.Getenv("BYOH_SCALE_CLAIM_USER")); err != nil {
 		return fmt.Errorf("configure protected scale admission: %w", err)
 	}
 

@@ -18,8 +18,10 @@ import (
 	infrav1 "github.com/openkubes/ok-baremetal-byoh/apis/infrastructure/v1beta1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -65,7 +67,7 @@ func TestScaleOutLiveScope(t *testing.T) {
 					"assetBinding": `{"machineID":"` + strings.Repeat("a", 32) + `","sshFingerprint":"SHA256:` + strings.Repeat("a", 43) + `"}`}},
 			"cluster": &clusterv1.Cluster{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: clusterName, UID: g.ClusterUID,
 				Labels: map[string]string{"ok-lab.kubernauts.io/provision-run": g.Generation}},
-				Spec: clusterv1.ClusterSpec{Topology: clusterv1.Topology{Workers: clusterv1.WorkersTopology{
+				Spec: clusterv1.ClusterSpec{ControlPlaneEndpoint: clusterv1.APIEndpoint{Host: "192.0.2.17", Port: 6443}, Topology: clusterv1.Topology{Workers: clusterv1.WorkersTopology{
 					MachineDeployments: []clusterv1.MachineDeploymentTopology{{Name: "workers", Replicas: &g.Target}},
 				}}}},
 			"deployment": &clusterv1.MachineDeployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "worker-deployment", UID: g.DeploymentUID,
@@ -195,6 +197,55 @@ func TestScaleOutLiveScope(t *testing.T) {
 				Resource: metav1.GroupVersionResource{Group: group, Version: version, Resource: resource},
 			}}
 		}
+		checkExpiry := func(name string, delayed client.ObjectKey, resource string, evaluate func() Decision) {
+			t.Helper()
+			if result := evaluate(); !result.Allowed {
+				t.Fatalf("%s control rejected: %s", name, result.Reason)
+			}
+			current, hit := g.NotBefore, false
+			handler.clock = func() time.Time { return current }
+			handler.reader = expiryRead{Reader: r, after: func(key client.ObjectKey, object client.Object) {
+				kind := object.GetObjectKind().GroupVersionKind().Kind
+				if _, byomachine := object.(*infrav1.ByoMachine); byomachine {
+					kind = "ByoMachine"
+				}
+				if key == delayed && (resource == "" || kind == resource) {
+					hit = true
+					current = g.NotAfter
+				}
+			}}
+			result := evaluate()
+			handler.reader, handler.clock = r, nil
+			expired := strings.Contains(result.Reason, "expired") ||
+				result.Reason == "scale-out grant, original scope or ready baseline is invalid"
+			if !hit || result.Allowed || !expired {
+				t.Fatalf("%s: last read reached=%v, got %+v", name, hit, result)
+			}
+		}
+		for _, track := range []string{"deployment", "set"} {
+			obj := fixture[track]
+			var kind, resource string
+			switch obj.(type) {
+			case *clusterv1.MachineDeployment:
+				kind, resource = "MachineDeployment", "machinedeployments"
+			case *clusterv1.MachineSet:
+				kind, resource = "MachineSet", "machinesets"
+			}
+			target, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+			if err != nil {
+				t.Fatal(err)
+			}
+			newReplicas := &unstructured.Unstructured{Object: target}
+			newReplicas.SetGroupVersionKind(clusterv1.GroupVersion.WithKind(kind))
+			oldReplicas := newReplicas.DeepCopy()
+			if err := unstructured.SetNestedField(oldReplicas.Object, int64(g.Current), "spec", "replicas"); err != nil {
+				t.Fatal(err)
+			}
+			replicaRequest := request(newReplicas, clusterAPIGroup, capiVersion, resource)
+			replicaRequest.Name, replicaRequest.Operation = obj.GetName(), admissionv1.Update
+			checkExpiry(kind+" replicas", client.ObjectKeyFromObject(fixture["cluster"]), "",
+				func() Decision { return handler.replicas(ctx, &replicaRequest, reg, oldReplicas, newReplicas) })
+		}
 		for _, kind := range []string{"KubeadmConfig", "ByoMachine"} {
 			obj := fixture[kind]
 			gvk := obj.GetObjectKind().GroupVersionKind()
@@ -202,6 +253,8 @@ func TestScaleOutLiveScope(t *testing.T) {
 			if result := handler.cloneCreate(ctx, &req, reg); !result.Allowed || w.calls != 0 {
 				t.Fatalf("native clone CREATE was denied or spent authority: %s", result.Reason)
 			}
+			checkExpiry(kind+" CREATE", client.ObjectKey{Namespace: ns, Name: "template"}, kind+"Template",
+				func() Decision { return handler.cloneCreate(ctx, &req, reg) })
 		}
 		machine := &clusterv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: worker, UID: "new-machine",
 			OwnerReferences: owner("MachineSet", set.Name, set.UID)},
@@ -211,6 +264,11 @@ func TestScaleOutLiveScope(t *testing.T) {
 		req.DryRun = &yes
 		if result := handler.machineCreate(ctx, &req, reg); !result.Allowed || w.calls != 0 {
 			t.Fatalf("dry run wrote or was denied: %s", result.Reason)
+		}
+		checkExpiry("Machine dryRun CREATE", client.ObjectKey{Namespace: ns, Name: worker}, "ByoMachine",
+			func() Decision { return handler.machineCreate(ctx, &req, reg) })
+		if w.calls != 0 {
+			t.Fatal("late expiry before CREATE attempted to claim a grant")
 		}
 		req.DryRun = nil
 		if result := handler.machineCreate(ctx, &req, reg); !result.Allowed || w.calls != 1 {
@@ -236,6 +294,161 @@ func TestScaleOutLiveScope(t *testing.T) {
 		if result := handler.machineCreate(ctx, &req, reg); result.Allowed || w.calls != 1 {
 			t.Fatal("foreign retry reused the grant")
 		}
+
+		// Record exactly the admitted Machine and its original owned clones.
+		machine.ResourceVersion = ""
+		if err := r.Create(ctx, machine); err != nil {
+			t.Fatal(err)
+		}
+		type objectKey = client.ObjectKey
+		for _, kind := range []string{"KubeadmConfig", "ByoMachine"} {
+			obj := fixture[kind]
+			if err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+				t.Fatal(err)
+			}
+			obj.SetOwnerReferences(owner("Machine", machine.Name, machine.UID))
+			if err := r.Update(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+		}
+		bootstrapConfig := fixture["KubeadmConfig"].(*unstructured.Unstructured)
+		nextConfig := bootstrapConfig.DeepCopy()
+		discovery := map[string]any{"apiServerEndpoint": "192.0.2.17:6443",
+			"token": "abcdef.0123456789abcdef", "caCertHashes": []any{"sha256:" + strings.Repeat("a", 64)}}
+		if err := unstructured.SetNestedMap(nextConfig.Object, discovery, "spec", "joinConfiguration", "discovery", "bootstrapToken"); err != nil {
+			t.Fatal(err)
+		}
+		update := func(old, next client.Object, user string) admission.Request {
+			t.Helper()
+			req := request(next, "", "", "")
+			req.Name = old.GetName()
+			req.Operation, req.UserInfo.Username = admissionv1.Update, user
+			var err error
+			req.OldObject.Raw, err = json.Marshal(old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return req
+		}
+		handler.bootstrapUser, handler.byohUser = "fixture-bootstrap", "fixture-byoh"
+		discover := update(bootstrapConfig, nextConfig, handler.bootstrapUser)
+		checkExpiry("native discovery", objectKey{Namespace: ns, Name: worker}, "KubeadmConfig",
+			func() Decision { return handler.bootstrapDiscovery(ctx, &discover, reg) })
+		discover.UserInfo.Username = capiUser
+		if handler.bootstrapDiscovery(ctx, &discover, reg).Allowed {
+			t.Fatal("discovery was admitted for the core controller identity")
+		}
+		for _, invalid := range []struct {
+			path  []string
+			value any
+		}{
+			{[]string{"spec", "joinConfiguration", "discovery", "bootstrapToken", "apiServerEndpoint"}, "192.0.2.18:6443"},
+			{[]string{"spec", "joinConfiguration", "discovery", "bootstrapToken", "unsafeSkipCAVerification"}, true},
+			{[]string{"spec", "joinConfiguration", "discovery", "bootstrapToken", "caCertHashes"}, []any{}},
+			{[]string{"spec", "joinConfiguration", "discovery", "file"}, map[string]any{"kubeConfigPath": "/fixture"}},
+			{[]string{"spec", "postKubeadmCommands"}, []any{"echo unexpected"}},
+		} {
+			change := nextConfig.DeepCopy()
+			if err := unstructured.SetNestedField(change.Object, invalid.value, invalid.path...); err != nil {
+				t.Fatal(err)
+			}
+			if decision := verifyScaleDiscovery(bootstrapConfig, change, "192.0.2.17:6443"); decision.Allowed {
+				t.Fatalf("native bootstrap widened %v", invalid.path)
+			}
+		}
+
+		if err := r.Update(ctx, nextConfig); err != nil {
+			t.Fatal(err)
+		}
+		published := nextConfig.DeepCopy()
+		if err := unstructured.SetNestedField(published.Object, worker, "status", "dataSecretName"); err != nil {
+			t.Fatal(err)
+		}
+		publish := update(nextConfig, published, handler.bootstrapUser)
+		checkExpiry("native bootstrap status publication", client.ObjectKeyFromObject(nextConfig), "KubeadmConfig",
+			func() Decision { return handler.bootstrapPublished(ctx, &publish, reg) })
+		if err := r.Update(ctx, published); err != nil {
+			t.Fatal(err)
+		}
+		updatedMachine := machine.DeepCopy()
+		updatedMachine.Spec.Bootstrap.DataSecretName = ptr.To(worker)
+		machineRequest := update(machine, updatedMachine, capiUser)
+		checkExpiry("Machine bootstrap reference", client.ObjectKeyFromObject(machine), "ByoMachine",
+			func() Decision { return handler.machineJoin(ctx, &machineRequest, reg, machine, updatedMachine) })
+		machine = updatedMachine
+		if err := r.Update(ctx, machine); err != nil {
+			t.Fatal(err)
+		}
+		liveHost := &infrav1.ByoHost{}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(fixture["host"]), liveHost); err != nil {
+			t.Fatal(err)
+		}
+		nextHost := liveHost.DeepCopy()
+		nextHost.Spec.ByoMachineRef = &infrav1.ByoMachineReference{Name: worker, UID: fixture["ByoMachine"].GetUID()}
+		nextHost.Spec.BootstrapSecret = &corev1.ObjectReference{Kind: "Secret", Namespace: ns, Name: worker}
+		hostRequest := update(liveHost, nextHost, handler.byohUser)
+		checkExpiry("host attachment", objectKey{Namespace: ns, Name: worker}, "KubeadmConfig",
+			func() Decision { return handler.hostJoin(ctx, &hostRequest, reg, liveHost, nextHost) })
+		if err := r.Update(ctx, nextHost); err != nil {
+			t.Fatal(err)
+		}
+		installed := nextHost.DeepCopy()
+		installed.Spec.InstallationSecret = &corev1.ObjectReference{Kind: "Secret", Namespace: ns, Name: worker + "-installation"}
+		infraMachine := &infrav1.ByoMachine{}
+		if err := r.Get(ctx, objectKey{Namespace: ns, Name: worker}, infraMachine); err != nil {
+			t.Fatal(err)
+		}
+		infraMachine.Spec.InstallerRef = &corev1.ObjectReference{Kind: "K8sInstallerConfigTemplate", Name: "install",
+			APIVersion: infrav1.GroupVersion.String(), Namespace: ns}
+		if err := r.Update(ctx, infraMachine); err != nil {
+			t.Fatal(err)
+		}
+		installer := scaleObject(infrav1.GroupVersion.Group, infrav1.GroupVersion.Version, "K8sInstallerConfig")
+		installer.SetNamespace(ns)
+		installer.SetName(worker)
+		installer.SetUID("installer")
+		installer.SetOwnerReferences([]metav1.OwnerReference{{Kind: "ByoMachine", APIVersion: infrav1.GroupVersion.String(),
+			Name: worker, UID: infraMachine.UID, Controller: &yes}})
+		installer.SetLabels(map[string]string{clusterv1.ClusterNameLabel: clusterName})
+		installer.SetAnnotations(map[string]string{infrav1.K8sVersionAnnotation: machine.Spec.Version})
+		installSpec := map[string]any{"containerdVersion": "2.4.2"}
+		installer.Object["spec"] = installSpec
+		template := scaleObject(infrav1.GroupVersion.Group, infrav1.GroupVersion.Version, "K8sInstallerConfigTemplate")
+		template.SetNamespace(ns)
+		template.SetName("install")
+		template.Object["spec"] = map[string]any{"template": map[string]any{"spec": installSpec}}
+		if err := r.Create(ctx, template); err != nil {
+			t.Fatal(err)
+		}
+		installerRequest := request(installer, infrav1.GroupVersion.Group, infrav1.GroupVersion.Version, "k8sinstallerconfigs")
+		installerRequest.UserInfo.Username = handler.byohUser
+		checkExpiry("installer CREATE", client.ObjectKeyFromObject(template), "K8sInstallerConfigTemplate",
+			func() Decision { return handler.installerCreate(ctx, &installerRequest, reg) })
+		installer.Object["status"] = map[string]any{"ready": true, "installationSecret": map[string]any{"kind": "Secret", "namespace": ns, "name": worker + "-installation"}}
+		if err := r.Create(ctx, installer); err != nil {
+			t.Fatal(err)
+		}
+		finalized := installer.DeepCopy()
+		finalized.SetFinalizers([]string{infrav1.K8sInstallerConfigFinalizer})
+		finalizerRequest := update(installer, finalized, handler.byohUser)
+		checkExpiry("installer finalizer", client.ObjectKeyFromObject(installer), "",
+			func() Decision { return handler.installerUpdate(ctx, &finalizerRequest, reg) })
+		hostRequest = update(nextHost, installed, handler.byohUser)
+		checkExpiry("host installation reference", client.ObjectKeyFromObject(installer), "",
+			func() Decision { return handler.hostJoin(ctx, &hostRequest, reg, nextHost, installed) })
 	})
 
+}
+
+type expiryRead struct {
+	client.Reader
+	after func(client.ObjectKey, client.Object)
+}
+
+func (r expiryRead) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := r.Reader.Get(ctx, key, obj, opts...)
+	if err == nil {
+		r.after(key, obj)
+	}
+	return err
 }
