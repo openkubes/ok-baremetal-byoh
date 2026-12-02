@@ -28,6 +28,7 @@ type MachineAdmissionHandler struct {
 	grants GrantReader
 	// resolver climbs the owner chain to the grant target (KCP / MD).
 	resolver TargetResolver
+	scale    *scaleOutAdmission
 }
 
 // WithGrantReader returns the handler with the read-only grant reader enabled.
@@ -106,6 +107,9 @@ func (h *MachineAdmissionHandler) handleMachine(
 	switch req.Operation {
 	case admissionv1.Create:
 		decision = EvaluateMachineLifecycle(scope, Create)
+		if h.scale != nil && scope.Verified && scope.Protected {
+			decision = h.scale.machineCreate(ctx, req, h.registrations[req.Namespace])
+		}
 
 	case admissionv1.Delete:
 		decision = EvaluateMachineLifecycle(scope, Delete)
@@ -159,6 +163,12 @@ func (h *MachineAdmissionHandler) handleMachine(
 				&oldMachine,
 				&newMachine,
 			)
+		}
+
+		if !decision.Allowed && h.scale != nil && scope.Protected &&
+			((oldMachine.Spec.Bootstrap.DataSecretName == nil && newMachine.Spec.Bootstrap.DataSecretName != nil) ||
+				(oldMachine.Spec.ProviderID == "" && newMachine.Spec.ProviderID != "")) {
+			decision = h.scale.machineJoin(ctx, req, h.registrations[req.Namespace], &oldMachine, &newMachine)
 		}
 
 	default:

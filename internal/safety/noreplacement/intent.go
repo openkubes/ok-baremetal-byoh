@@ -149,6 +149,7 @@ type IntentAdmissionHandler struct {
 	registrations map[string]NamespaceRegistration
 	lookup        ClusterLookup
 	grants        GrantReader
+	scale         *scaleOutAdmission
 }
 
 // NewIntentAdmissionHandler returns the intent guard.
@@ -228,6 +229,12 @@ func (h *IntentAdmissionHandler) decide(ctx context.Context, req *admission.Requ
 	if oldObj.GetUID() != newObj.GetUID() || newObj.GetNamespace() != req.Namespace || newObj.GetName() != req.Name {
 		return deny("object identity does not match the admission request")
 	}
+	oldReplicas, _, _ := unstructured.NestedFieldNoCopy(oldObj.Object, "spec", "replicas")
+	newReplicas, _, _ := unstructured.NestedFieldNoCopy(newObj.Object, "spec", "replicas")
+	if h.scale != nil && kind.target == TargetMachineDeployment && !reflect.DeepEqual(oldReplicas, newReplicas) {
+		return h.scale.replicas(ctx, req, h.registrations[req.Namespace], oldObj, newObj)
+	}
+
 	dryRun := req.DryRun != nil && *req.DryRun
 	return EvaluateIntentUpdate(ctx, scope, kind, oldObj, newObj, clusterUID, h.grants, dryRun, time.Now())
 }

@@ -13,11 +13,11 @@ metadata:
   annotations:
     cert-manager.io/inject-ca-from: okx-inplace-system/no-replacement-guard-serving-cert
 webhooks:
-  # Machine CREATE/DELETE is denied; an UPDATE needs a claimed grant (never machines/status).
+  # Only the opt-in additive CREATE may consume a scale claim. Upgrade admission remains read-only.
   - name: vmachine.no-replacement.openkubes.org
     admissionReviewVersions: ["v1"]
     failurePolicy: Fail
-    sideEffects: None
+    sideEffects: NoneOnDryRun
     matchPolicy: Equivalent
     timeoutSeconds: 10
     namespaceSelector:
@@ -75,6 +75,26 @@ webhooks:
         apiVersions: ["v1beta1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["byomachines"]
+        scope: Namespaced
+      - apiGroups: ["bootstrap.cluster.x-k8s.io"]
+        apiVersions: ["v1beta2"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["kubeadmconfigs"]
+        scope: Namespaced
+      - apiGroups: ["bootstrap.cluster.x-k8s.io"]
+        apiVersions: ["v1beta2"]
+        operations: ["UPDATE"]
+        resources: ["kubeadmconfigs/status"]
+        scope: Namespaced
+      - apiGroups: ["infrastructure.cluster.x-k8s.io"]
+        apiVersions: ["v1beta1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["k8sinstallerconfigs"]
+        scope: Namespaced
+      - apiGroups: ["infrastructure.cluster.x-k8s.io"]
+        apiVersions: ["v1beta1"]
+        operations: ["UPDATE"]
+        resources: ["byohosts"]
         scope: Namespaced
   # No objectSelector: grants are recognized by name or label (REVIEW.md §3.3).
   - name: vgrantconfigmap.no-replacement.openkubes.org
