@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -330,6 +331,29 @@ func TestScaleOutClaimUsesAdmittedMachineAndLiveClones(t *testing.T) {
 	if err != nil || claim.MachineUID != machine.UID || claim.AdmissionUID != req.UID || claim.BootstrapUID != bootstrap.GetUID() || claim.InfraUID != infra.GetUID() {
 		t.Fatalf("admission identities were not bound: %v", err)
 	}
+	for _, tc := range []struct {
+		template *int32
+		machine  int32
+		allow    bool
+	}{
+		{machine: 10, allow: true},
+		{machine: 11},
+		{template: ptr.To(int32(15)), machine: 10},
+		{template: ptr.To(int32(15)), machine: 15, allow: true},
+	} {
+		candidate := machine.DeepCopy()
+		candidate.Spec.Deletion.NodeDeletionTimeoutSeconds = &tc.machine
+		template := set.DeepCopy()
+		template.Spec.Template.Spec.Deletion.NodeDeletionTimeoutSeconds = tc.template
+		update := req
+		update.Object.Raw, err = json.Marshal(candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ScaleOutClaimForMachine(update, native, scope, template, bootstrap, infra); (err == nil) != tc.allow {
+			t.Fatalf("template timeout %v, admitted timeout %d: %v", tc.template, tc.machine, err)
+		}
+	}
 	joined := machine.DeepCopy()
 	secret := "verified-bootstrap"
 	joined.Spec.Bootstrap.DataSecretName = &secret
@@ -404,6 +428,31 @@ func TestScaleOutReplicasOnlyAllowsExactWorkerIncrease(t *testing.T) {
 			next.Object["spec"].(map[string]any)["replicas"] = int64(2)
 			if !VerifyScaleOutReplicas(grant, scope, grant.BaselineMachines, old, next, now).Allowed {
 				t.Fatal("exact worker increase was denied")
+			}
+			oldBookkeeping, newBookkeeping := old.DeepCopy(), next.DeepCopy()
+			oldBookkeeping.SetAnnotations(map[string]string{
+				clusterv1.DesiredReplicasAnnotation: "1", clusterv1.MaxReplicasAnnotation: "1", "example.org/unchanged": "true",
+			})
+			newBookkeeping.SetAnnotations(map[string]string{
+				clusterv1.DesiredReplicasAnnotation: "2", clusterv1.MaxReplicasAnnotation: "2", "example.org/unchanged": "true",
+			})
+			if result := VerifyScaleOutReplicas(grant, scope, grant.BaselineMachines, oldBookkeeping, newBookkeeping, now); result.Allowed != (kind == TargetMachineSet) {
+				t.Fatalf("native MachineSet bookkeeping: %+v", result)
+			}
+			for _, change := range []map[string]string{
+				{clusterv1.MaxReplicasAnnotation: "3"},
+				{clusterv1.DesiredReplicasAnnotation: "1"},
+				{"example.org/unchanged": "false"},
+			} {
+				bad := newBookkeeping.DeepCopy()
+				for key, value := range change {
+					annotations := bad.GetAnnotations()
+					annotations[key] = value
+					bad.SetAnnotations(annotations)
+				}
+				if VerifyScaleOutReplicas(grant, scope, grant.BaselineMachines, oldBookkeeping, bad, now).Allowed {
+					t.Fatalf("unexpected bookkeeping change allowed: %v", change)
+				}
 			}
 			changed := next.DeepCopy()
 			changed.Object["spec"].(map[string]any)["template"] = map[string]any{"pinned": false}

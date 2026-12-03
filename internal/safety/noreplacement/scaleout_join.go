@@ -95,7 +95,9 @@ func (a *scaleOutAdmission) hostJoin(ctx context.Context, req *admission.Request
 			return deny(err.Error())
 		}
 		ref := installer.Status.InstallationSecret
-		if !installer.Status.Ready || ref == nil || ref.Kind != "Secret" || ref.Namespace != old.Namespace ||
+		// The native installer publishes namespace and name without Kind.
+		// Require the request to copy that exact typed reference below.
+		if !installer.Status.Ready || ref == nil || (ref.Kind != "" && ref.Kind != "Secret") || ref.Namespace != old.Namespace ||
 			ref.Name != live.claim.Name+"-installation" {
 			return deny("installer has not published the exact native installation reference")
 		}
