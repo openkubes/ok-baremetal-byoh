@@ -57,8 +57,8 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$SOURCE_SHA" ]]
           # Candidate prepared for review. Keep publication disabled until separately approved.
-          reviewed=7f7e4c3ae7d903b390e882f338bb5703cdb655b9
-          [[ "$(git rev-parse "$reviewed^{tree}")" == 89dd1ccf41a2baa262a029a84aa1c57d67ef53a5 ]]
+          reviewed=e948ff5d51f4d1eae57003f163e4839434a84ef7
+          [[ "$(git rev-parse "$reviewed^{tree}")" == aebba423cdd1d8605ae6ddbe9163723daaeb4482 ]]
           git merge-base --is-ancestor "$reviewed" "$SOURCE_SHA"
           git diff --exit-code "$reviewed" "$SOURCE_SHA" -- . ':(exclude).github/workflows/publish-guard-only.yml'
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$SOURCE_SHA" --jq .commit.verification.verified)" == true ]]
