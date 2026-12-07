@@ -11,12 +11,6 @@ on:
       - 'PROJECT'
   pull_request:
     branches: [ main ]
-    paths-ignore:
-      - '*.md'
-      - 'docs/**'
-      - 'LICENSE'
-      - 'NOTICE'
-      - 'PROJECT'
 
 jobs:
   verify:
