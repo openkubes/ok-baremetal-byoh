@@ -5,6 +5,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/cluster-api/controllers/clustercache"
@@ -69,9 +71,10 @@ func requeuePeriodOrDefault(period time.Duration) time.Duration {
 // ByoMachineReconciler reconciles a ByoMachine object
 type ByoMachineReconciler struct {
 	client.Client
-	Scheme       *runtime.Scheme
-	ClusterCache clustercache.ClusterCache
-	Recorder     events.EventRecorder
+	PlacementReader client.Reader
+	Scheme          *runtime.Scheme
+	ClusterCache    clustercache.ClusterCache
+	Recorder        events.EventRecorder
 	// RequeuePeriod is the interval to check again while the ByoMachine waits
 	// for a free ByoHost or for the installer config. DefaultRequeuePeriod is
 	// used when it is not set.
@@ -91,6 +94,9 @@ type ByoMachineReconciler struct {
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machines;machines/status,verbs=get;list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
+// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machinedeployments;machinesets,verbs=get
+// +kubebuilder:rbac:groups=controlplane.cluster.x-k8s.io,resources=kubeadmcontrolplanes,verbs=get
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -653,6 +659,12 @@ func (r *ByoMachineReconciler) attachByoHost(ctx context.Context, machineScope *
 		logger.Error(err, "failed to list byohosts")
 		return ctrl.Result{}, err
 	}
+
+	candidates, protected, err := r.placementCandidates(ctx, machineScope, hostsList.Items)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	hostsList.Items = candidates
 	if len(hostsList.Items) == 0 {
 		logger.Info("No hosts found, waiting..")
 		r.Recorder.Eventf(machineScope.ByoMachine, nil, corev1.EventTypeWarning, "ByoHostSelectionFailed", "AttachByoHost", "No available ByoHost")
@@ -684,7 +696,25 @@ func (r *ByoMachineReconciler) attachByoHost(ctx context.Context, machineScope *
 	// when the host has changed since it was read, for example when another
 	// ByoMachine has claimed it. Without the lock, the last patch would win,
 	// and two ByoMachines would take the same host.
-	err = r.Client.Patch(ctx, &host, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
+	patch := client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+	if protected {
+		type patchOperation struct {
+			Operation string `json:"op"`
+			Path      string `json:"path"`
+			Value     any    `json:"value"`
+		}
+		const test = "test"
+		data, encodeErr := json.Marshal([]patchOperation{
+			{Operation: test, Path: "/metadata/uid", Value: base.UID},
+			{Operation: test, Path: "/metadata/resourceVersion", Value: base.ResourceVersion},
+			{Operation: "replace", Path: "/spec", Value: host.Spec},
+		})
+		if encodeErr != nil {
+			return ctrl.Result{}, encodeErr
+		}
+		patch = client.RawPatch(types.JSONPatchType, data)
+	}
+	err = r.Client.Patch(ctx, &host, patch)
 	if apierrors.IsConflict(err) {
 		logger.Info("ByoHost changed while claiming it, picking a host again", "byohost", host.Name)
 		return ctrl.Result{RequeueAfter: claimConflictRequeueAfter}, nil
@@ -697,6 +727,41 @@ func (r *ByoMachineReconciler) attachByoHost(ctx context.Context, machineScope *
 	logger.Info("Successfully attached Byohost", "byohost", host.Name)
 	machineScope.ByoHost = &host
 	return ctrl.Result{}, nil
+}
+
+func (r *ByoMachineReconciler) placementCandidates(ctx context.Context, scope *byoMachineScope, candidates []infrav1.ByoHost) ([]infrav1.ByoHost, bool, error) {
+	if r.PlacementReader == nil {
+		return candidates, false, nil
+	}
+	ns, err := infrav1.PlacementNamespace(ctx, r.PlacementReader, scope.ByoMachine.Namespace)
+	if err != nil {
+		return nil, false, err
+	}
+	if ns.Labels[infrav1.PlacementMode] != infrav1.PlacementModeEnabled {
+		return candidates, false, nil
+	}
+	live := &infrav1.ByoMachine{}
+	if readErr := r.PlacementReader.Get(ctx, client.ObjectKeyFromObject(scope.ByoMachine), live); readErr != nil {
+		return nil, true, readErr
+	}
+	if live.UID != scope.ByoMachine.UID || live.ResourceVersion != scope.ByoMachine.ResourceVersion {
+		return nil, true, nil
+	}
+	consumer, err := infrav1.ResolvePlacementConsumer(ctx, r.PlacementReader, ns, live)
+	if err != nil {
+		return nil, true, err
+	}
+	if consumer.ClusterUID != string(scope.Cluster.UID) ||
+		consumer.BootstrapSecret != *scope.Machine.Spec.Bootstrap.DataSecretName {
+		return nil, true, nil
+	}
+	eligible := candidates[:0]
+	for i := range candidates {
+		if consumer.Allows(&candidates[i], ns) {
+			eligible = append(eligible, candidates[i])
+		}
+	}
+	return eligible, true, nil
 }
 
 // ByoHostToByoMachine is a handler.MapFunc that returns a reconciliation

@@ -28,6 +28,14 @@ spec:
         env:
         - name: MANUAL_CSR_APPROVAL
           value: "${MANUAL_CSR_APPROVAL:=disable}"
+        - name: BYOH_POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: BYOH_SERVICE_ACCOUNT
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.serviceAccountName
         args:
         - --enable-leader-election
         - --diagnostics-address=${CAPI_DIAGNOSTICS_ADDRESS:=:8443}

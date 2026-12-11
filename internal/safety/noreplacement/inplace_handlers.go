@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"strings"
 	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
@@ -56,6 +58,7 @@ type MachineSetAdmissionHandler struct {
 	registrations map[string]NamespaceRegistration
 	lookup        ClusterLookup
 	grants        GrantReader
+	scale         *scaleOutAdmission
 }
 
 //nolint:gocritic // admission.Handler requires Request by value.
@@ -74,6 +77,23 @@ func (h *MachineSetAdmissionHandler) Handle(ctx context.Context, req admission.R
 	if err := json.Unmarshal(req.Object.Raw, &newMS); err != nil {
 		return admission.Denied(fmt.Sprintf("invalid updated MachineSet: %v", err))
 	}
+	if h.scale != nil && scope.Protected && !reflect.DeepEqual(oldMS.Spec.Replicas, newMS.Spec.Replicas) {
+		old, next := &unstructured.Unstructured{}, &unstructured.Unstructured{}
+		if old.UnmarshalJSON(req.OldObject.Raw) != nil || next.UnmarshalJSON(req.Object.Raw) != nil {
+			return admission.Denied("invalid MachineSet replicas request")
+		}
+		active, err := h.scale.active(ctx)
+		if err != nil {
+			return admission.Denied(err.Error())
+		}
+		if active {
+			d := h.scale.replicas(ctx, &req, h.registrations[req.Namespace], old, next)
+			if !d.Allowed {
+				return admission.Denied(d.Reason)
+			}
+			return admission.Allowed("authorized native MachineSet increase")
+		}
+	}
 	mdUID := controllerRef(newMS.OwnerReferences).UID
 	d := GuardMachineSetUpdate(ctx, h.grants, scope, clusterUID, &oldMS, &newMS, dryRun(&req), time.Now(), mdUID)
 	if !d.Allowed {
@@ -88,6 +108,7 @@ type ByoMachineAdmissionHandler struct {
 	lookup        ClusterLookup
 	grants        GrantReader
 	resolver      TargetResolver
+	scale         *scaleOutAdmission
 }
 
 //nolint:gocritic // admission.Handler requires Request by value.
@@ -96,10 +117,28 @@ func (h *ByoMachineAdmissionHandler) Handle(ctx context.Context, req admission.R
 	if !scope.Verified {
 		return admission.Denied(reasonScopeUnverified)
 	}
+	if req.Resource.Group != "infrastructure.cluster.x-k8s.io" || req.Resource.Version != "v1beta1" ||
+		req.Resource.Resource != "byomachines" {
+		if h.scale == nil || !scope.Protected {
+			return admission.Allowed("no protected-scale prerequisite policy is active")
+		}
+		d := h.scale.aux(ctx, &req, h.registrations[req.Namespace])
+		if d.Allowed {
+			return admission.Allowed("native protected scale prerequisite policy satisfied")
+		}
+		return admission.Denied(d.Reason)
+	}
 	switch req.Operation {
 	case admissionv1.Create, admissionv1.Delete:
 		// Deny-by-default: provisioning/detach of an InfraMachine is never in-place.
 		if scope.Protected {
+			if req.Operation == admissionv1.Create && h.scale != nil {
+				d := h.scale.cloneCreate(ctx, &req, h.registrations[req.Namespace])
+				if d.Allowed {
+					return admission.Allowed("authorized native infrastructure clone")
+				}
+				return admission.Denied(d.Reason)
+			}
 			return admission.Denied("ByoMachine CREATE/DELETE is forbidden during in-place-only lifecycle")
 		}
 		return admission.Allowed("unprotected")
@@ -115,6 +154,9 @@ func (h *ByoMachineAdmissionHandler) Handle(ctx context.Context, req admission.R
 			return admission.Denied(fmt.Sprintf("invalid updated ByoMachine: %v", err))
 		}
 		d := GuardByoMachineUpdate(ctx, h.grants, h.resolver, scope, clusterUID, &oldU, &newU, dryRun(&req), time.Now())
+		if !d.Allowed && h.scale != nil && scope.Protected {
+			d = h.scale.infraJoin(ctx, &req, h.registrations[req.Namespace], &oldU, &newU)
+		}
 		if !d.Allowed {
 			return admission.Denied(d.Reason)
 		}
@@ -127,7 +169,8 @@ func (h *ByoMachineAdmissionHandler) Handle(ctx context.Context, req admission.R
 // GrantConfigMapAdmissionHandler enforces role/field separation + single-use claim
 // + label-removal protection on grant CAS ConfigMaps.
 type GrantConfigMapAdmissionHandler struct {
-	actors GuardActors
+	actors            GuardActors
+	scaleOutClaimUser string
 }
 
 //nolint:gocritic // admission.Handler requires Request by value.
@@ -167,7 +210,18 @@ func (h *GrantConfigMapAdmissionHandler) Handle(ctx context.Context, req admissi
 	default:
 		return admission.Denied("unsupported grant ConfigMap operation")
 	}
-	d := GuardGrantConfigMap(op, h.actors.resolve(req.UserInfo.Username), oldCM, newCM)
+	actor := h.actors.resolve(req.UserInfo.Username)
+	var d Decision
+	if strings.HasPrefix(name, scaleOutGrantPrefix) {
+		// A Guard with no configured scale-out writer continues to deny the new
+		// contract. Do not enable grant issuance until the lifecycle gates exist.
+		if h.scaleOutClaimUser == "" {
+			return admission.Denied("protected scale-out capability is disabled")
+		}
+		d = evaluateScaleOutConfigMap(op, actor, req.UserInfo.Username == h.scaleOutClaimUser, oldCM, newCM, time.Now())
+	} else {
+		d = GuardGrantConfigMap(op, actor, oldCM, newCM)
+	}
 	if !d.Allowed {
 		return admission.Denied(d.Reason)
 	}

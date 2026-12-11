@@ -4,3 +4,21 @@ resources:
 
 configurations:
 - kustomizeconfig.yaml
+
+# Only namespaces opting in to placement use the extra admission endpoint.
+patches:
+- target:
+    kind: ValidatingWebhookConfiguration
+    name: validating-webhook-configuration
+  patch: |-
+    apiVersion: admissionregistration.k8s.io/v1
+    kind: ValidatingWebhookConfiguration
+    metadata:
+      name: validating-webhook-configuration
+    webhooks:
+    - name: vplacementnamespace.byoh.cluster.x-k8s.io
+      matchConditions:
+      - name: placement-mode-present
+        expression: |
+          (has(object.metadata.labels) && 'byoh.infrastructure.cluster.x-k8s.io/placement-required' in object.metadata.labels) ||
+          (oldObject != null && has(oldObject.metadata.labels) && 'byoh.infrastructure.cluster.x-k8s.io/placement-required' in oldObject.metadata.labels)

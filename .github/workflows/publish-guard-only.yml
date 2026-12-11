@@ -1,0 +1,111 @@
+name: Publish standalone Guard only
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wp917-guard-only-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      ${{
+        github.repository == 'openkubes/ok-baremetal-byoh' &&
+        vars.GUARD_ONLY_PUBLICATION_ENABLED == 'true' &&
+        vars.WP4_PREPARATION_ENABLED != 'true' && vars.WP4_SIGNING_ENABLED != 'true' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_sha == vars.GUARD_ONLY_SOURCE_SHA &&
+        format('{0}', github.event.workflow_run.id) == vars.GUARD_ONLY_CI_RUN &&
+        format('{0}', github.event.workflow_run.run_attempt) == vars.GUARD_ONLY_CI_ATTEMPT
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+      CI_RUN: ${{ github.event.workflow_run.id }}
+      CI_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      APPROVED_UNTIL: ${{ vars.GUARD_ONLY_PUBLICATION_UNTIL }}
+    steps:
+      - name: Checkout the approved source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the release source and CI attempt
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_UNTIL" =~ ^[0-9]+$ ]]
+          (( $(date +%s) < APPROVED_UNTIL ))
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$SOURCE_SHA" ]]
+          # Candidate prepared for review. Keep publication disabled until separately approved.
+          reviewed=e948ff5d51f4d1eae57003f163e4839434a84ef7
+          [[ "$(git rev-parse "$reviewed^{tree}")" == aebba423cdd1d8605ae6ddbe9163723daaeb4482 ]]
+          git merge-base --is-ancestor "$reviewed" "$SOURCE_SHA"
+          git diff --exit-code "$reviewed" "$SOURCE_SHA" -- . ':(exclude).github/workflows/publish-guard-only.yml'
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$SOURCE_SHA" --jq .commit.verification.verified)" == true ]]
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN/attempts/$CI_ATTEMPT/jobs?per_page=100" --jq '.jobs[]' |
+            jq -e -s 'map(select(.status == "completed" and .conclusion == "success") | .name) as $ok
+              | ["verify","test","build-image","build-agent (amd64)","build-agent (arm64)"] - $ok == []'
+          for publisher in 419552205 422929419; do
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$publisher" --jq .state)" == disabled_manually ]]
+          done
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Verify the tag is absent and publish only the Guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          (( $(date +%s) < APPROVED_UNTIL ))
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$SOURCE_SHA" ]]
+          repo=openkubes/no-replacement-guard
+          tag="git-${SOURCE_SHA:0:12}"
+          token=$(curl --fail --silent --show-error --user "$GITHUB_ACTOR:$GH_TOKEN" \
+            --get --data-urlencode service=ghcr.io --data-urlencode "scope=repository:$repo:pull" \
+            https://ghcr.io/token | jq -er .token)
+          echo "::add-mask::$token"
+          response=$(mktemp)
+          status=$(curl --silent --show-error --output "$response" --write-out '%{http_code}' \
+            --header "Authorization: Bearer $token" \
+            --header 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+            "https://ghcr.io/v2/$repo/manifests/$tag")
+          if [[ "$status" != 404 ]] || ! jq -e '[.errors[].code] == ["MANIFEST_UNKNOWN"]' "$response" >/dev/null; then
+            echo "Tag is present or registry absence could not be verified ($status)"
+            exit 1
+          fi
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$SOURCE_SHA" ]]
+          for publisher in 419552205 422929419; do
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$publisher" --jq .state)" == disabled_manually ]]
+          done
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          remaining=$((APPROVED_UNTIL - $(date +%s)))
+          (( remaining > 0 ))
+          timeout "$remaining" make docker-buildx-guard IMAGE_PLATFORMS=linux/amd64,linux/arm64 \
+            DOCKER_BUILDX_PUSH=true IMG_GUARD="ghcr.io/$repo:$tag"
+          image="ghcr.io/$repo:$tag"
+          digest=$(docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}')
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker buildx imagetools inspect "ghcr.io/$repo@$digest" --raw |
+            jq -e '[.manifests[] | select(.platform.os == "linux") | .platform.architecture] | sort == ["amd64","arm64"]'
+          printf '%s\n' "Guard: ghcr.io/$repo@$digest" "Source: $SOURCE_SHA" \
+            "CI: $CI_RUN, attempt $CI_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"

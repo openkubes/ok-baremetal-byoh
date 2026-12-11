@@ -1,8 +1,8 @@
 # Copyright 2026 The Cluster API Provider BringYourOwnHost Authors.
 # SPDX-License-Identifier: Apache-2.0
 #
-# No-Replacement guard (cmd/no-replacement-guard). It only reads; it never
-# writes a grant or a lifecycle object. The trusted registry is the ConfigMap
+# No-Replacement guard (cmd/no-replacement-guard). Its cluster role is read-only.
+# Protected scale may separately bind a namespaced patch on one exact grant. The trusted registry is the ConfigMap
 # okx-no-replacement-registry of the overlay: only platform administrators may
 # change it (removing a namespace from it is the decommission step).
 apiVersion: v1
@@ -22,7 +22,13 @@ rules:
     resources: ["kubeadmcontrolplanes"]
     verbs: ["get"]
   - apiGroups: ["infrastructure.cluster.x-k8s.io"]
-    resources: ["byomachines"]
+    resources: ["byomachines", "byomachinetemplates", "k8sinstallerconfigs", "k8sinstallerconfigtemplates"]
+    verbs: ["get"]
+  - apiGroups: ["infrastructure.cluster.x-k8s.io"]
+    resources: ["byohosts"]
+    verbs: ["get", "list"]
+  - apiGroups: ["bootstrap.cluster.x-k8s.io"]
+    resources: ["kubeadmconfigs", "kubeadmconfigtemplates"]
     verbs: ["get"]
   - apiGroups: [""]
     resources: ["configmaps", "namespaces"]
