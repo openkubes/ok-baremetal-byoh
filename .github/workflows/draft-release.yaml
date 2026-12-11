@@ -45,11 +45,17 @@ jobs:
       - name: Verify approved source
         shell: bash
         env:
+          APPROVED_RELEASE_TAG: ${{ vars.BYOH_APPROVED_RELEASE_TAG }}
           APPROVED_SOURCE_SHA: ${{ vars.BYOH_APPROVED_SOURCE_SHA }}
           APPROVED_PRODUCER_RUN: ${{ vars.BYOH_APPROVED_PRODUCER_RUN }}
           APPROVED_PRODUCER_ATTEMPT: ${{ vars.BYOH_APPROVED_PRODUCER_ATTEMPT }}
         run: |
           set -euo pipefail
+          # GitHub expression string equality is case-insensitive.
+          if [[ $GITHUB_REF_NAME != "$APPROVED_RELEASE_TAG" ]]; then
+            echo "STOP: the release tag differs from the approved tag" >&2
+            exit 1
+          fi
           inputs=$(bash hack/release/tag-inputs.sh "$GITHUB_REF")
           read -r sha run attempt <<< "$inputs"
           test "$(git rev-parse "$GITHUB_SHA^{commit}")" = "$sha"

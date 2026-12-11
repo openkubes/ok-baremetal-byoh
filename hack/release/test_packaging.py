@@ -208,6 +208,16 @@ class PushAndTagTest(unittest.TestCase):
         for key in ("SOURCE_SHA", "PRODUCER_RUN", "PRODUCER_ATTEMPT"):
             self.assertIn(f'!= "$APPROVED_{key}"', prefetch)
 
+    def test_case_distinct_release_tag_stops_before_producer_lookup(self):
+        workflow = (ROOT / ".github/workflows/draft-release.yaml").read_text()
+        approval_step = workflow.split("      - name: Verify approved source\n", 1)[1]
+        run = approval_step.split("        run: |\n", 1)[1].split("      - name: ", 1)[0]
+        script = "\n".join(line[10:] for line in run.splitlines())
+        result = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True,
+                                env={**os.environ, "GITHUB_REF_NAME": "v1.2.3-rc1", "APPROVED_RELEASE_TAG": "v1.2.3-RC1"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("release tag differs from the approved tag", result.stderr)
+
     def test_only_download_from_trusted_successful_producer(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
