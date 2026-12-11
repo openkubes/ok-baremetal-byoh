@@ -16,6 +16,34 @@ against GHCR and embeds the Controller index digest in
 lock; use them only with a reviewed overlay for a supported profile that requires
 those components. Do not install the raw lab overlay or broaden the GA profile.
 
+## Explicit producer authorization
+
+Both publishing workflows stay disabled outside an approved release window.
+The image publisher additionally requires repository variables
+`BYOH_APPROVED_SOURCE_SHA`, `BYOH_APPROVED_CI_RUN_ID` and
+`BYOH_APPROVED_CI_ATTEMPT`. Set them only for the reviewed full main SHA and
+its exact successful push CI run and attempt. A later successful main CI run
+does not qualify. If CI has already completed while the publisher was
+disabled, an explicitly approved rerun must use the same SHA and the
+approved next CI attempt. Check the source, run identity and protections
+again immediately before enabling the publisher. Disable it after the selected
+producer run and retain its unique image lock.
+
+Keep Draft Release disabled until the tagless dry run and clean-install
+gates pass. Set `BYOH_APPROVED_RELEASE_TAG`, `BYOH_APPROVED_PRODUCER_RUN`
+and `BYOH_APPROVED_PRODUCER_ATTEMPT` for the successful publisher attempt.
+Keep `BYOH_APPROVED_SOURCE_SHA` bound to the same SHA. The approved tag and
+the annotated producer tuple must both match before packaging. Re-enable
+Draft Release only for the separately approved signed tag. Verify the tag
+signature and full fingerprint independently before pushing the tag.
+
+For signed release publication, verify the downloaded draft's checksums
+against the qualified bytes, detach-sign the exact `checksums.txt` as
+`checksums.txt.asc` with the approved release key, and verify the signature
+against the approved key fingerprint. Add that signature as a separate draft
+asset and verify it after downloading the draft again. Disable Draft Release
+and clear the approval variables after the authorized release window.
+
 ## Tagless dry run
 
 Use a disposable clean Linux clone with Git, Docker/Buildx, Go from `go.mod`,

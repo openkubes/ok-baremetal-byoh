@@ -17,7 +17,11 @@ jobs:
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_branch == 'main' &&
-        github.event.workflow_run.head_repository.full_name == github.repository
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        vars.BYOH_APPROVED_SOURCE_SHA != '' &&
+        github.event.workflow_run.head_sha == vars.BYOH_APPROVED_SOURCE_SHA &&
+        format('{0}', github.event.workflow_run.id) == vars.BYOH_APPROVED_CI_RUN_ID &&
+        format('{0}', github.event.workflow_run.run_attempt) == vars.BYOH_APPROVED_CI_ATTEMPT
       }}
     runs-on: ubuntu-24.04
 
@@ -46,7 +50,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^{commit})" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{commit}')" = "$SOURCE_SHA"
           test -z "$(git status --porcelain)"
           metadata=$(mktemp -d)
           for name in byoh-controller no-replacement-guard inplace-extension; do

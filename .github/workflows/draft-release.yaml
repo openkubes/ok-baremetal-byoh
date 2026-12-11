@@ -16,7 +16,12 @@ concurrency:
 
 jobs:
   package:
-    if: github.repository == 'openkubes/ok-baremetal-byoh'
+    if: >-
+      ${{
+        github.repository == 'openkubes/ok-baremetal-byoh' &&
+        vars.BYOH_APPROVED_RELEASE_TAG != '' &&
+        github.ref_name == vars.BYOH_APPROVED_RELEASE_TAG
+      }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -39,11 +44,19 @@ jobs:
 
       - name: Verify approved source
         shell: bash
+        env:
+          APPROVED_SOURCE_SHA: ${{ vars.BYOH_APPROVED_SOURCE_SHA }}
+          APPROVED_PRODUCER_RUN: ${{ vars.BYOH_APPROVED_PRODUCER_RUN }}
+          APPROVED_PRODUCER_ATTEMPT: ${{ vars.BYOH_APPROVED_PRODUCER_ATTEMPT }}
         run: |
           set -euo pipefail
           inputs=$(bash hack/release/tag-inputs.sh "$GITHUB_REF")
           read -r sha run attempt <<< "$inputs"
           test "$(git rev-parse "$GITHUB_SHA^{commit}")" = "$sha"
+          if [[ $sha != "$APPROVED_SOURCE_SHA" || $run != "$APPROVED_PRODUCER_RUN" || $attempt != "$APPROVED_PRODUCER_ATTEMPT" ]]; then
+            echo "STOP: the annotated release tag differs from the approved producer tuple" >&2
+            exit 1
+          fi
           printf 'BYOH_RELEASE_SHA=%s\nBYOH_PRODUCER_RUN=%s\nBYOH_PRODUCER_ATTEMPT=%s\n' "$sha" "$run" "$attempt" >> "$GITHUB_ENV"
 
       - name: Fetch exact producer lock
