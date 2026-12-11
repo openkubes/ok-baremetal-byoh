@@ -194,7 +194,19 @@ class PushAndTagTest(unittest.TestCase):
         for token in ("packages: write", "DOCKER_BUILDX_PUSH", "docker push", "docker login"):
             self.assertNotIn(token, draft)
         self.assertIn("github.event.workflow_run.head_sha", publisher)
-        self.assertIn("git rev-parse HEAD^{commit}", publisher)
+        self.assertIn("git rev-parse 'HEAD^{commit}'", publisher)
+
+    def test_exact_release_approval_precedes_registry_and_draft_work(self):
+        publisher = (ROOT / ".github/workflows/publish-ghcr.yml").read_text()
+        publish_gate = publisher.split("    runs-on:", 1)[0]
+        self.assertIn("github.event.workflow_run.head_sha == vars.BYOH_APPROVED_SOURCE_SHA", publish_gate)
+        self.assertIn("workflow_run.id) == vars.BYOH_APPROVED_CI_RUN_ID", publish_gate)
+        self.assertIn("workflow_run.run_attempt) == vars.BYOH_APPROVED_CI_ATTEMPT", publish_gate)
+        draft = (ROOT / ".github/workflows/draft-release.yaml").read_text()
+        prefetch = draft.split("      - name: Fetch exact producer lock", 1)[0]
+        self.assertIn("github.ref_name == vars.BYOH_APPROVED_RELEASE_TAG", prefetch)
+        for key in ("SOURCE_SHA", "PRODUCER_RUN", "PRODUCER_ATTEMPT"):
+            self.assertIn(f'!= "$APPROVED_{key}"', prefetch)
 
     def test_only_download_from_trusted_successful_producer(self):
         with tempfile.TemporaryDirectory() as t:
