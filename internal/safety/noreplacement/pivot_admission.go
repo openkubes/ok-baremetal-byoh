@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	infrav1 "github.com/openkubes/ok-baremetal-byoh/apis/infrastructure/v1beta1"
 	corev1 "k8s.io/api/core/v1"
@@ -26,7 +27,20 @@ const (
 	ProtectedPivotEnabledEnv = "BYOH_PROTECTED_PIVOT_ENABLED"
 	PivotGrantPrefix         = GrantObjectNamePrefix + "pivot-"
 	PivotGrantKey            = "pivot"
+	pivotGrantMaxValidity    = 30 * time.Minute
 )
+
+// PivotGrantValidity limits approval to a short staging window. A completed
+// attachment remains bound to its durable lifecycle authority.
+type PivotGrantValidity struct {
+	NotBefore time.Time `json:"notBefore"`
+	NotAfter  time.Time `json:"notAfter"`
+}
+
+func (v PivotGrantValidity) validAt(now time.Time) bool {
+	return !v.NotBefore.IsZero() && v.NotAfter.After(v.NotBefore) && v.NotAfter.Sub(v.NotBefore) <= pivotGrantMaxValidity &&
+		!now.Before(v.NotBefore) && now.Before(v.NotAfter)
+}
 
 // PivotGrantName binds the approval name to one run and Machine without
 // copying the potentially long Machine name into a second DNS name.
@@ -39,6 +53,7 @@ func PivotGrantName(runID, machineName string) string {
 // projection. It is issued separately from the account allowed to import it.
 type PivotMachineGrant struct {
 	infrav1.PivotAuthority
+	PivotGrantValidity
 	Namespace            string `json:"namespace"`
 	NamespaceUID         string `json:"namespaceUID"`
 	ClusterUID           string `json:"clusterUID"`
@@ -112,7 +127,7 @@ func pivotProjectionDigest(projection any) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func evaluatePivotGrant(op Operation, actor GrantActor, enabled bool, namespace, name string, cm *corev1.ConfigMap) Decision {
+func evaluatePivotGrant(op Operation, actor GrantActor, enabled bool, namespace, name string, cm *corev1.ConfigMap, now time.Time) Decision {
 	if op != Create || actor != ActorApprover || !enabled {
 		return deny("only the configured approver may issue an immutable protected Machine adoption grant")
 	}
@@ -122,6 +137,9 @@ func evaluatePivotGrant(op Operation, actor GrantActor, enabled bool, namespace,
 	g, err := parsePivotMachineGrant(cm.Data[PivotGrantKey])
 	if err != nil || g.Namespace != namespace || name != PivotGrantName(g.RunID, g.MachineName) {
 		return deny("protected Machine adoption grant differs from its fixed scope or name")
+	}
+	if !g.validAt(now) {
+		return deny("protected Machine adoption grant is outside its permitted validity window")
 	}
 	return allow()
 }
@@ -221,6 +239,9 @@ func (p *pivotMachineAdmission) machineCreate(ctx context.Context, req *admissio
 	if err := infrav1.VerifyPivotTargetSlot(ctx, p.target, g.PivotAuthority, "admit"); err != nil {
 		return deny(err.Error())
 	}
+	if !g.validAt(time.Now()) {
+		return deny("protected Machine adoption grant expired during admission")
+	}
 	return allow()
 }
 
@@ -236,7 +257,7 @@ func (p *pivotMachineAdmission) grant(ctx context.Context, namespace, machineNam
 	cm := &corev1.ConfigMap{}
 	grantName := PivotGrantName(runID, machineName)
 	if err := p.target.Get(ctx, client.ObjectKey{Namespace: namespace, Name: grantName}, cm); err != nil ||
-		cm.UID == "" || !cm.DeletionTimestamp.IsZero() || !evaluatePivotGrant(Create, ActorApprover, true, namespace, grantName, cm).Allowed {
+		cm.UID == "" || !cm.DeletionTimestamp.IsZero() || !evaluatePivotGrant(Create, ActorApprover, true, namespace, grantName, cm, time.Now()).Allowed {
 		return PivotMachineGrant{}, errors.New("the immutable protected Machine adoption approval is unavailable")
 	}
 	return parsePivotMachineGrant(cm.Data[PivotGrantKey])
@@ -282,6 +303,9 @@ func (p *pivotMachineAdmission) infrastructureCreate(ctx context.Context, req *a
 	}
 	if err := infrav1.VerifyPivotTargetSlot(ctx, p.target, g.PivotAuthority, "admit"); err != nil {
 		return deny(err.Error())
+	}
+	if !g.validAt(time.Now()) {
+		return deny("protected Machine adoption grant expired during infrastructure admission")
 	}
 	return allow()
 }

@@ -88,14 +88,15 @@ func (v *ByoHostValidator) VerifyExistingNodeAttachment(ctx context.Context, old
 
 func (v *ByoHostValidator) verifyExistingNodeClaim(ctx context.Context, old, next *ByoHost, ns *corev1.Namespace, bm *ByoMachine, placement Placement) error {
 	adoption := placement.Adoption
-	if v.pivotWorkloadReader == nil || ns.Labels[ProtectedInPlaceNamespaceLabel] != "true" ||
+	if adoption == nil || v.pivotWorkloadReader == nil || ns.Labels[ProtectedInPlaceNamespaceLabel] != "true" ||
 		adoption.MachineUID == "" || adoption.NodeUID == "" || adoption.NodeMachineID == "" || !adoption.PivotAuthority.Valid() {
 		return errors.New("existing-Node attachment requires a verified protected transfer")
 	}
 	ref := next.Spec.ByoMachineRef
 	expected := ByoHostSpec{ByoMachineRef: ref}
-	if !apiequality.Semantic.DeepEqual(old.Spec, ByoHostSpec{}) || !apiequality.Semantic.DeepEqual(next.Spec, expected) ||
-		!next.DeletionTimestamp.IsZero() || bm.UID == "" || ref.UID != bm.UID || string(bm.UID) != adoption.InfrastructureUID ||
+	if bm == nil || ref == nil || ref.Name != bm.Name || !apiequality.Semantic.DeepEqual(old.Spec, ByoHostSpec{}) ||
+		!apiequality.Semantic.DeepEqual(next.Spec, expected) || !next.DeletionTimestamp.IsZero() ||
+		bm.UID == "" || ref.UID != bm.UID || string(bm.UID) != adoption.InfrastructureUID ||
 		bm.Namespace != ns.Name || !bm.DeletionTimestamp.IsZero() ||
 		!apiequality.Semantic.DeepEqual(old.Labels, next.Labels) || !apiequality.Semantic.DeepEqual(old.Annotations, next.Annotations) ||
 		!apiequality.Semantic.DeepEqual(old.OwnerReferences, next.OwnerReferences) || !apiequality.Semantic.DeepEqual(old.Finalizers, next.Finalizers) {

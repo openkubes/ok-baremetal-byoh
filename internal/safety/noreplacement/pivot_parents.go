@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	infrav1 "github.com/openkubes/ok-baremetal-byoh/apis/infrastructure/v1beta1"
 	corev1 "k8s.io/api/core/v1"
@@ -33,6 +34,7 @@ func PivotParentGrantName(runID string) string {
 // and worker deployment projections. It cannot grant an UPDATE or DELETE.
 type PivotParentGrant struct {
 	infrav1.PivotAuthority
+	PivotGrantValidity
 	Namespace    string            `json:"namespace"`
 	NamespaceUID string            `json:"namespaceUID"`
 	ClusterUID   string            `json:"clusterUID"`
@@ -60,7 +62,7 @@ func parsePivotParentGrant(raw string) (PivotParentGrant, error) {
 	return g, nil
 }
 
-func evaluatePivotParentGrant(op Operation, actor GrantActor, enabled bool, namespace, name string, cm *corev1.ConfigMap) Decision {
+func evaluatePivotParentGrant(op Operation, actor GrantActor, enabled bool, namespace, name string, cm *corev1.ConfigMap, now time.Time) Decision {
 	if op != Create || actor != ActorApprover || !enabled {
 		return deny("only the configured approver may issue an immutable protected transfer parent grant")
 	}
@@ -70,6 +72,9 @@ func evaluatePivotParentGrant(op Operation, actor GrantActor, enabled bool, name
 	g, err := parsePivotParentGrant(cm.Data[PivotParentGrantKey])
 	if err != nil || g.Namespace != namespace || name != PivotParentGrantName(g.RunID) {
 		return deny("protected transfer parent grant differs from its fixed scope or name")
+	}
+	if !g.validAt(now) {
+		return deny("protected transfer parent grant is outside its permitted validity window")
 	}
 	return allow()
 }
@@ -110,7 +115,7 @@ func (p *pivotMachineAdmission) parentCreate(ctx context.Context, req *admission
 	name := PivotParentGrantName(slot.Data["runID"])
 	cm := &corev1.ConfigMap{}
 	if err := p.target.Get(ctx, client.ObjectKey{Namespace: req.Namespace, Name: name}, cm); err != nil ||
-		cm.UID == "" || !cm.DeletionTimestamp.IsZero() || !evaluatePivotParentGrant(Create, ActorApprover, true, req.Namespace, name, cm).Allowed {
+		cm.UID == "" || !cm.DeletionTimestamp.IsZero() || !evaluatePivotParentGrant(Create, ActorApprover, true, req.Namespace, name, cm, time.Now()).Allowed {
 		return deny("the immutable protected transfer parent approval is unavailable")
 	}
 	g, err := parsePivotParentGrant(cm.Data[PivotParentGrantKey])
@@ -128,6 +133,9 @@ func (p *pivotMachineAdmission) parentCreate(ctx context.Context, req *admission
 	}
 	if err := infrav1.VerifyPivotTargetSlot(ctx, p.target, g.PivotAuthority, "stage-parents"); err != nil {
 		return deny(err.Error())
+	}
+	if !g.validAt(time.Now()) {
+		return deny("protected transfer parent grant expired during admission")
 	}
 	return allow()
 }

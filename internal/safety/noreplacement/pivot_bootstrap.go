@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"time"
 
 	infrav1 "github.com/openkubes/ok-baremetal-byoh/apis/infrastructure/v1beta1"
 	admissionv1 "k8s.io/api/admission/v1"
@@ -102,6 +103,9 @@ func (p *pivotMachineAdmission) bootstrapCreate(ctx context.Context, req *admiss
 	}
 	if err := infrav1.VerifyPivotTargetSlot(ctx, p.target, grant.PivotAuthority, "admit"); err != nil {
 		return deny(err.Error())
+	}
+	if !grant.validAt(time.Now()) {
+		return deny("protected Machine adoption grant expired during bootstrap admission")
 	}
 	return allow()
 }

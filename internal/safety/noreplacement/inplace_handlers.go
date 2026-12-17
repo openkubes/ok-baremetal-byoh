@@ -129,14 +129,17 @@ func (h *ByoMachineAdmissionHandler) Handle(ctx context.Context, req admission.R
 	}
 	if req.Resource.Group != "infrastructure.cluster.x-k8s.io" || req.Resource.Version != "v1beta1" ||
 		req.Resource.Resource != "byomachines" {
-		if h.pivot != nil && scope.Protected && req.Resource.Group == "infrastructure.cluster.x-k8s.io" &&
+		if scope.Protected && req.Resource.Group == "infrastructure.cluster.x-k8s.io" &&
 			req.Resource.Version == "v1beta1" && req.Resource.Resource == "byohosts" && req.Operation == admissionv1.Update {
 			old, next, err := decodeScaleHosts(&req)
 			if err != nil {
 				return admission.Denied(err.Error())
 			}
-			if h.pivot.hosts != nil && old.Spec.ByoMachineRef == nil && next.Spec.ByoMachineRef != nil &&
-				infrav1.HasExistingNodePlacement(old) {
+			if old.Spec.ByoMachineRef == nil && next.Spec.ByoMachineRef != nil &&
+				(infrav1.HasExistingNodePlacement(old) || infrav1.HasExistingNodePlacement(next)) {
+				if h.pivot == nil || h.pivot.hosts == nil || !infrav1.HasExistingNodePlacement(old) {
+					return admission.Denied("existing Node attachment requires the enabled protected Pivot Guard and prior placement approval")
+				}
 				return h.pivot.hosts.Handle(ctx, req)
 			}
 		}
@@ -242,10 +245,11 @@ func (h *GrantConfigMapAdmissionHandler) Handle(ctx context.Context, req admissi
 	actor := h.actors.resolve(req.UserInfo.Username)
 	var d Decision
 	if strings.HasPrefix(name, PivotGrantPrefix) {
+		now := time.Now()
 		if strings.HasSuffix(name, pivotParentGrantSuffix) {
-			d = evaluatePivotParentGrant(op, actor, h.pivotEnabled, req.Namespace, name, newCM)
+			d = evaluatePivotParentGrant(op, actor, h.pivotEnabled, req.Namespace, name, newCM, now)
 		} else {
-			d = evaluatePivotGrant(op, actor, h.pivotEnabled, req.Namespace, name, newCM)
+			d = evaluatePivotGrant(op, actor, h.pivotEnabled, req.Namespace, name, newCM, now)
 		}
 	} else if strings.HasPrefix(name, scaleOutGrantPrefix) {
 		// A Guard with no configured scale-out writer continues to deny the new

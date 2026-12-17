@@ -45,20 +45,33 @@ func verifyLocalAdoptedNode(ctx context.Context, host *infrav1.ByoHost) error {
 		return errors.New("the running host lacks its existing-Node approval")
 	}
 	machineID, err := os.ReadFile("/etc/machine-id")
-	if err != nil || strings.TrimSpace(string(machineID)) != a.NodeMachineID {
+	if err != nil {
 		return errors.New("the local machine identity differs from the approved workload Node")
 	}
-	config, err := localKubeletConfig()
+	return verifyApprovedLocalNode(a, string(machineID), func() (*corev1.Node, error) {
+		config, err := localKubeletConfig()
+		if err != nil {
+			return nil, err
+		}
+		client, err := kubernetes.NewForConfig(config)
+		if err != nil {
+			return nil, errors.New("the authenticated local kubelet reader is unavailable")
+		}
+		node, err := client.CoreV1().Nodes().Get(ctx, host.Name, metav1.GetOptions{})
+		if err != nil {
+			return nil, errors.New("the local kubelet identity cannot read its approved workload Node")
+		}
+		return node, nil
+	})
+}
+
+func verifyApprovedLocalNode(a *infrav1.ExistingNodePlacement, machineID string, getNode func() (*corev1.Node, error)) error {
+	if strings.TrimSpace(machineID) != a.NodeMachineID {
+		return errors.New("the local machine identity differs from the approved workload Node")
+	}
+	node, err := getNode()
 	if err != nil {
 		return err
-	}
-	client, err := kubernetes.NewForConfig(config)
-	if err != nil {
-		return errors.New("the authenticated local kubelet reader is unavailable")
-	}
-	node, err := client.CoreV1().Nodes().Get(ctx, host.Name, metav1.GetOptions{})
-	if err != nil {
-		return errors.New("the local kubelet identity cannot read its approved workload Node")
 	}
 	if string(node.UID) != a.NodeUID || node.Spec.ProviderID != a.ProviderID || !node.DeletionTimestamp.IsZero() ||
 		node.Status.NodeInfo.MachineID != a.NodeMachineID || !slices.ContainsFunc(node.Status.Conditions, func(c corev1.NodeCondition) bool {
