@@ -150,6 +150,7 @@ type IntentAdmissionHandler struct {
 	lookup        ClusterLookup
 	grants        GrantReader
 	scale         *scaleOutAdmission
+	pivot         *pivotMachineAdmission
 }
 
 // NewIntentAdmissionHandler returns the intent guard.
@@ -209,6 +210,9 @@ func (h *IntentAdmissionHandler) decide(ctx context.Context, req *admission.Requ
 	case req.Operation == admissionv1.Create || req.Operation == admissionv1.Delete:
 		if req.SubResource != "" {
 			return deny("unsupported subresource operation")
+		}
+		if req.Operation == admissionv1.Create && h.pivot != nil && req.UserInfo.Username == h.pivot.importer {
+			return h.pivot.parentCreate(ctx, req, kind, h.registrations[req.Namespace])
 		}
 		return deny(reasonIntentLifecycle)
 	case req.Operation != admissionv1.Update:

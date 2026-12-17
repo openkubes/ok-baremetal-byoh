@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	infrav1 "github.com/openkubes/ok-baremetal-byoh/apis/infrastructure/v1beta1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
@@ -26,7 +27,8 @@ func TestMachineUpdateMetadataHardening(t *testing.T) {
 				clusterNameLabel: "ok-byoh",
 			},
 			Annotations: map[string]string{
-				protectionAnnotation: "true",
+				protectionAnnotation:   "true",
+				infrav1.AdoptedNodeUID: "original-node",
 			},
 			Finalizers: []string{
 				"machine.cluster.x-k8s.io",
@@ -86,6 +88,20 @@ func TestMachineUpdateMetadataHardening(t *testing.T) {
 			name: "safety annotation insertion denied",
 			change: func(m *clusterv1.Machine) {
 				m.Annotations["safety.openkubes.org/bypass"] = "true"
+			},
+			reason: "reserved annotations",
+		},
+		{
+			name: "adopted Node identity cannot be replaced",
+			change: func(m *clusterv1.Machine) {
+				m.Annotations[infrav1.AdoptedNodeUID] = "replacement-node"
+			},
+			reason: "reserved annotations",
+		},
+		{
+			name: "adopted Node identity cannot be removed",
+			change: func(m *clusterv1.Machine) {
+				delete(m.Annotations, infrav1.AdoptedNodeUID)
 			},
 			reason: "reserved annotations",
 		},

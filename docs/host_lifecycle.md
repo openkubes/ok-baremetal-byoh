@@ -21,6 +21,8 @@ stateDiagram-v2
 
 The deletion of a Machine finishes only after its host is reset: the controller keeps the finalizer of the ByoMachine until then. While it waits, the condition `BYOHostReady` of the ByoMachine is `False` with the reason `WaitingForHostReset`. A rollout that replaces the Machines, or a scale down, therefore waits for the reset of each host. The deletion of a cluster waits for the reset of all its hosts.
 
+If the agent detects that bootstrap completed locally before its status write was saved, it stops further bootstrap and reports `ExistingLocalNodeState`. Preserve the existing node and reconcile its recorded identity before any recovery action. During a workload API outage the controller can report `ExistingNodeIdentityUnverified` until the original Node can be verified again. A Node that registers again without its recorded provider ID requires identity recovery before it can return to service.
+
 The reset runs `kubeadm reset` when kubeadm is on the host: when the agent has installed the Kubernetes components, or when it runs with `--skip-installation`. It runs the uninstall script only when the agent has installed the components. The agent keeps the uninstall script from the installation until the reset, in `uninstall.sh` in its working directory (`/var/lib/byoh-hostagent/uninstall.sh` with the deb package).
 
 ## Who writes each field
@@ -73,7 +75,7 @@ sudo journalctl -u byoh-hostagent
 
 The agent tries the reset again until it succeeds, so fix the cause on the host, such as the pods that the uninstall script fails for (see [installer](installer.md)). Check that the agent runs, and that it is not paused.
 
-A ByoHost that is attached to a ByoMachine cannot be deleted. When the host cannot be reset, for example because it is broken, stop waiting for it as follows:
+A ByoHost that is attached to a ByoMachine cannot be deleted. An adopted host requires the [protected Pivot recovery procedure](placement.md#protected-pivot). For a legacy host that cannot be reset, for example because it is broken, stop waiting for it as follows:
 
 1. Remove the finalizer of the ByoMachine. The deletion of the Machine then finishes. The ByoHost stays attached to the deleted ByoMachine with `spec.resetRequested`, so that the host is not used again before it is reset.
 

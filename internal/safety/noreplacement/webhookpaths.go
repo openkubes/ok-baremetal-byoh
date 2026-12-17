@@ -3,6 +3,8 @@
 
 package noreplacement
 
+import infrav1 "github.com/openkubes/ok-baremetal-byoh/apis/infrastructure/v1beta1"
+
 // Admission webhook paths. These are the single source of truth shared by the
 // standalone guard server (cmd/no-replacement-guard) and the ValidatingWebhook
 // Configuration manifests under config/webhook/no-replacement/. The YAML paths
@@ -39,7 +41,7 @@ const (
 
 	// ProtectedNamespaceLabel marks a namespace as in-place-only protected and
 	// is the webhook namespaceSelector key. Value must be "true".
-	ProtectedNamespaceLabel = "safety.openkubes.org/in-place-only"
+	ProtectedNamespaceLabel = infrav1.ProtectedInPlaceNamespaceLabel
 
 	// labelValueTrue is the value of the protection and the grant labels.
 	labelValueTrue = "true"

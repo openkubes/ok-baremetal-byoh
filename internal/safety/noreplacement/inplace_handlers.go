@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	infrav1 "github.com/openkubes/ok-baremetal-byoh/apis/infrastructure/v1beta1"
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -109,6 +110,7 @@ type ByoMachineAdmissionHandler struct {
 	grants        GrantReader
 	resolver      TargetResolver
 	scale         *scaleOutAdmission
+	pivot         *pivotMachineAdmission
 }
 
 //nolint:gocritic // admission.Handler requires Request by value.
@@ -117,8 +119,30 @@ func (h *ByoMachineAdmissionHandler) Handle(ctx context.Context, req admission.R
 	if !scope.Verified {
 		return admission.Denied(reasonScopeUnverified)
 	}
+	if scope.Protected {
+		if decision, handled := h.pivotBootstrap(ctx, &req, h.registrations[req.Namespace]); handled {
+			if decision.Allowed {
+				return admission.Allowed("authorized historical bootstrap configuration")
+			}
+			return admission.Denied(decision.Reason)
+		}
+	}
 	if req.Resource.Group != "infrastructure.cluster.x-k8s.io" || req.Resource.Version != "v1beta1" ||
 		req.Resource.Resource != "byomachines" {
+		if scope.Protected && req.Resource.Group == "infrastructure.cluster.x-k8s.io" &&
+			req.Resource.Version == "v1beta1" && req.Resource.Resource == "byohosts" && req.Operation == admissionv1.Update {
+			old, next, err := decodeScaleHosts(&req)
+			if err != nil {
+				return admission.Denied(err.Error())
+			}
+			if old.Spec.ByoMachineRef == nil && next.Spec.ByoMachineRef != nil &&
+				(infrav1.HasExistingNodePlacement(old) || infrav1.HasExistingNodePlacement(next)) {
+				if h.pivot == nil || h.pivot.hosts == nil || !infrav1.HasExistingNodePlacement(old) {
+					return admission.Denied("existing Node attachment requires the enabled protected Pivot Guard and prior placement approval")
+				}
+				return h.pivot.hosts.Handle(ctx, req)
+			}
+		}
 		if h.scale == nil || !scope.Protected {
 			return admission.Allowed("no protected-scale prerequisite policy is active")
 		}
@@ -132,6 +156,13 @@ func (h *ByoMachineAdmissionHandler) Handle(ctx context.Context, req admission.R
 	case admissionv1.Create, admissionv1.Delete:
 		// Deny-by-default: provisioning/detach of an InfraMachine is never in-place.
 		if scope.Protected {
+			if req.Operation == admissionv1.Create && h.pivot != nil && req.UserInfo.Username == h.pivot.importer {
+				d := h.pivot.infrastructureCreate(ctx, &req, h.registrations[req.Namespace])
+				if d.Allowed {
+					return admission.Allowed("authorized existing ByoMachine import")
+				}
+				return admission.Denied(d.Reason)
+			}
 			if req.Operation == admissionv1.Create && h.scale != nil {
 				d := h.scale.cloneCreate(ctx, &req, h.registrations[req.Namespace])
 				if d.Allowed {
@@ -171,6 +202,7 @@ func (h *ByoMachineAdmissionHandler) Handle(ctx context.Context, req admission.R
 type GrantConfigMapAdmissionHandler struct {
 	actors            GuardActors
 	scaleOutClaimUser string
+	pivotEnabled      bool
 }
 
 //nolint:gocritic // admission.Handler requires Request by value.
@@ -212,7 +244,14 @@ func (h *GrantConfigMapAdmissionHandler) Handle(ctx context.Context, req admissi
 	}
 	actor := h.actors.resolve(req.UserInfo.Username)
 	var d Decision
-	if strings.HasPrefix(name, scaleOutGrantPrefix) {
+	if strings.HasPrefix(name, PivotGrantPrefix) {
+		now := time.Now()
+		if strings.HasSuffix(name, pivotParentGrantSuffix) {
+			d = evaluatePivotParentGrant(op, actor, h.pivotEnabled, req.Namespace, name, newCM, now)
+		} else {
+			d = evaluatePivotGrant(op, actor, h.pivotEnabled, req.Namespace, name, newCM, now)
+		}
+	} else if strings.HasPrefix(name, scaleOutGrantPrefix) {
 		// A Guard with no configured scale-out writer continues to deny the new
 		// contract. Do not enable grant issuance until the lifecycle gates exist.
 		if h.scaleOutClaimUser == "" {

@@ -82,6 +82,26 @@ func (v *ByoHostValidator) validatePlacementUpdate(ctx context.Context, req *adm
 	if ns.Labels[PlacementMode] != PlacementModeEnabled && !placementPresent(old) && !placementPresent(next) {
 		return nil
 	}
+	if old.Spec.ByoMachineRef != nil && HasExistingNodePlacement(old) {
+		adoption, err := ReadAdoptedHostIdentity(old)
+		if err != nil {
+			return placementDenial(err.Error())
+		}
+		if changed || next.Spec.BootstrapSecret != nil || next.Spec.InstallationSecret != nil {
+			return placementDenial("an attached existing Node must retain its adoption approval and cannot receive bootstrap or installer data")
+		}
+		if next.Spec.ResetRequested != old.Spec.ResetRequested || next.Spec.ByoMachineRef == nil {
+			if err := verifyAdoptedHostDestroy(ctx, v.reader, adoption.PivotAuthority); err != nil {
+				return placementDenial(err.Error())
+			}
+			machine := &ByoMachine{}
+			ref := old.Spec.ByoMachineRef
+			if err := v.reader.Get(ctx, client.ObjectKey{Namespace: old.Namespace, Name: ref.Name}, machine); err != nil ||
+				machine.UID != ref.UID || machine.DeletionTimestamp.IsZero() {
+				return placementDenial("adopted host reset or detach requires its attached ByoMachine to be deleting")
+			}
+		}
+	}
 	native := v.isNativePlacementWriter(req)
 	// In-place upgrade has its own existing protected spec contract.
 	before, after := old.Spec, next.Spec
@@ -125,8 +145,17 @@ func (v *ByoHostValidator) verifyPlacementClaim(ctx context.Context, old, next *
 	if err := v.reader.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: ref.Name}, bm); err != nil {
 		return placementDenial(fmt.Sprintf("cannot verify claim consumer: %v", err))
 	}
+	if placement, err := decodePlacement(old, ns); err == nil && placement.Adoption != nil {
+		if err := v.verifyExistingNodeClaim(ctx, old, next, ns, bm, placement); err != nil {
+			return placementDenial(err.Error())
+		}
+		return nil
+	}
 	consumer, err := ResolvePlacementConsumer(ctx, v.reader, ns, bm)
-	if err != nil || ref.UID != bm.UID || !consumer.Allows(old, ns) {
+	if err != nil {
+		return placementDenial(fmt.Sprintf("cannot verify the live CAPI owner chain for the claim: %v", err))
+	}
+	if ref.UID != bm.UID || !consumer.Allows(old, ns) {
 		return placementDenial("claim does not match the authorized host and live CAPI owner chain")
 	}
 	selector, err := metav1.LabelSelectorAsSelector(bm.Spec.Selector)

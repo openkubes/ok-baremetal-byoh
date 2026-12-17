@@ -24,9 +24,10 @@ import (
 // +k8s:deepcopy-gen=false
 // ByoHostValidator validates ByoHosts
 type ByoHostValidator struct {
-	decoder   admission.Decoder
-	reader    client.Reader
-	claimUser string
+	decoder             admission.Decoder
+	reader              client.Reader
+	claimUser           string
+	pivotWorkloadReader func(context.Context, client.ObjectKey) (client.Reader, error)
 }
 
 // NewByoHostValidator returns a ByoHostValidator that decodes the objects in
@@ -38,6 +39,13 @@ func NewByoHostValidator(scheme *runtime.Scheme) *ByoHostValidator {
 // WithPlacement configures authoritative reads and the exact native claim writer.
 func (v *ByoHostValidator) WithPlacement(reader client.Reader, claimUser string) *ByoHostValidator {
 	v.reader, v.claimUser = reader, claimUser
+	return v
+}
+
+// WithPivotPlacement supplies a live, authenticated workload reader for the
+// protected attachment of Nodes already running Kubernetes.
+func (v *ByoHostValidator) WithPivotPlacement(reader func(context.Context, client.ObjectKey) (client.Reader, error)) *ByoHostValidator {
+	v.pivotWorkloadReader = reader
 	return v
 }
 
