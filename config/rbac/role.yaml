@@ -35,6 +35,12 @@ rules:
   verbs:
   - create
 - apiGroups:
+  - bootstrap.cluster.x-k8s.io
+  resources:
+  - kubeadmconfigs
+  verbs:
+  - get
+- apiGroups:
   - certificates.k8s.io
   resources:
   - certificatesigningrequests
@@ -57,12 +63,6 @@ rules:
   - signers
   verbs:
   - approve
-- apiGroups:
-  - bootstrap.cluster.x-k8s.io
-  resources:
-  - kubeadmconfigs
-  verbs:
-  - get
 - apiGroups:
   - cluster.x-k8s.io
   resources:
