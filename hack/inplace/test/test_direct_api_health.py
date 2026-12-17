@@ -19,7 +19,7 @@ SECOND = "--server=https://192.0.2.2:6443"
 
 
 class DirectHealth(unittest.TestCase):
-    def run_probe(self, *, expected=None, observed=None, down="", foreign="", gateway=""):
+    def run_probe(self, *, expected=None, observed=None, down="", foreign="", gateway="", ambient_proxy=False):
         expected = BACKENDS if expected is None else expected
         observed = BACKENDS if observed is None else observed
         fixtures = {"items": [
@@ -34,7 +34,12 @@ class DirectHealth(unittest.TestCase):
             path.write_text(json.dumps(expected))
             log = path.with_name("calls")
             env = {**os.environ, "OKX_DIRECT_CONTROL_PLANES": str(path), "GW_SSH": gateway,
-                   "CALLS": str(log), "NODES": json.dumps(fixtures), "DOWN": down, "FOREIGN": foreign}
+                   "CALLS": str(log), "NODES": json.dumps(fixtures), "DOWN": down, "FOREIGN": foreign,
+                   "EXPECT_AMBIENT": "yes" if ambient_proxy else ""}
+            if ambient_proxy:
+                for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                             "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+                    env[name] = "http://unused.invalid:3128"
             result = subprocess.run(
                 ["bash", "-c", '''
                     set -euo pipefail
@@ -45,7 +50,14 @@ class DirectHealth(unittest.TestCase):
                             return
                         fi
                         local endpoint=listener
-                        if [[ "$1" == --server=* ]]; then endpoint=$1; shift; fi
+                        if [[ "$1" == --server=* ]]; then
+                            endpoint=$1; shift
+                            for name in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy; do
+                                if printenv "$name" >/dev/null; then return 98; fi
+                            done
+                        elif [ -n "$EXPECT_AMBIENT" ] && [ -z "${HTTPS_PROXY:-}" ]; then
+                            return 97
+                        fi
                         case "$*" in
                             "get --raw=/readyz")
                                 printf '%s\n' "$endpoint" >> "$CALLS"
@@ -63,6 +75,9 @@ class DirectHealth(unittest.TestCase):
 
     def test_listener_and_every_pinned_backend_are_probed(self):
         self.assertEqual(self.run_probe(), (0, [LISTENER, FIRST, SECOND]))
+
+    def test_only_backend_probes_clear_the_ambient_proxy(self):
+        self.assertEqual(self.run_probe(ambient_proxy=True), (0, [LISTENER, FIRST, SECOND]))
 
     def test_nodes_can_report_an_additional_ipv6_internal_address(self):
         observed = {**BACKENDS, "cp2": ["2001:db8::2", BACKENDS["cp2"]]}

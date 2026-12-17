@@ -40,8 +40,12 @@ for node in nodes:
 	expected_uid=$(w get namespace kube-system -o jsonpath='{.metadata.uid}') || return 1
 	[ -n "$expected_uid" ] || return 1
 	while IFS= read -r endpoint; do
-		w --server="$endpoint" get --raw=/readyz >/dev/null || return 1
-		backend_uid=$(w --server="$endpoint" get namespace kube-system -o jsonpath='{.metadata.uid}') || return 1
+		# A successful CONNECT through an ambient proxy cannot attest this backend.
+		backend_uid=$(
+			unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy
+			w --server="$endpoint" get --raw=/readyz >/dev/null &&
+				w --server="$endpoint" get namespace kube-system -o jsonpath='{.metadata.uid}'
+		) || return 1
 		[ "$backend_uid" = "$expected_uid" ] || return 1
 	done <<< "$endpoints"
 }
