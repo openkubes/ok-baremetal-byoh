@@ -43,6 +43,11 @@ WCTX=$(kubectl --kubeconfig "$TMPD/workload.kubeconfig" config view --raw -o jso
 # w runs kubectl against the workload cluster.
 w() { kubectl --kubeconfig "$TMPD/workload.kubeconfig" --context "$WCTX" --request-timeout=20s "$@"; }
 
+if [ -n "${OKX_DIRECT_CONTROL_PLANES:-}" ]; then
+	# shellcheck source=direct-api-health.sh
+	. "$HERE/direct-api-health.sh"
+fi
+
 # etcdctl_cp runs etcdctl in the etcd pod of a control-plane node.
 etcdctl_cp() {
 	local node=$1
