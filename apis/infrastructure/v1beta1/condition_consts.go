@@ -92,6 +92,14 @@ const (
 	// This secret is available on Machine.Spec.Bootstrap.DataSecretName
 	WaitingForBootstrapDataSecretReason = "WaitingForBootstrapDataSecret"
 
+	// ExistingNodeNeedsAttachmentReason indicates that an existing Machine has
+	// lost its UID-bound ByoHost claim and cannot reserve a replacement host.
+	ExistingNodeNeedsAttachmentReason = "ExistingNodeNeedsAttachment"
+
+	// ExistingNodeIdentityUnverifiedReason indicates that the controller cannot
+	// confirm the recorded identity of an existing workload Node.
+	ExistingNodeIdentityUnverifiedReason = "ExistingNodeIdentityUnverified"
+
 	// BYOHostsUnavailableReason indicates that no byohosts are available in the capacity pool
 	BYOHostsUnavailableReason = "BYOHostsUnavailable"
 

@@ -23,17 +23,21 @@ const (
 	PlacementGeneration    = "byoh.infrastructure.cluster.x-k8s.io/placement-generation"
 	PlacementRole          = "byoh.infrastructure.cluster.x-k8s.io/placement-role"
 	PlacementAuthorization = "byoh.infrastructure.cluster.x-k8s.io/placement-authorization"
-	placementAdminGroup    = "byoh:placement-admins"
-	controlPlaneRole       = "control-plane"
-	workerRole             = "worker"
+	// AdoptedNodeUID records the independently sealed workload Node identity
+	// on an imported CAPI Machine. It does not authorize an attachment.
+	AdoptedNodeUID      = "byoh.infrastructure.cluster.x-k8s.io/adopted-node-uid"
+	placementAdminGroup = "byoh:placement-admins"
+	controlPlaneRole    = "control-plane"
+	workerRole          = "worker"
 )
 
 type Placement struct {
-	HostUID      string `json:"hostUID"`
-	NamespaceUID string `json:"namespaceUID"`
-	ClusterUID   string `json:"clusterUID"`
-	Role         string `json:"role"`
-	Generation   string `json:"generation"`
+	HostUID      string                 `json:"hostUID"`
+	NamespaceUID string                 `json:"namespaceUID"`
+	ClusterUID   string                 `json:"clusterUID"`
+	Role         string                 `json:"role"`
+	Generation   string                 `json:"generation"`
+	Adoption     *ExistingNodePlacement `json:"adoption,omitempty"`
 }
 
 func placementPresent(host *ByoHost) bool {
@@ -41,6 +45,13 @@ func placementPresent(host *ByoHost) bool {
 	_, role := host.Labels[PlacementRole]
 	_, gen := host.Labels[PlacementGeneration]
 	return auth || role || gen
+}
+
+// HasExistingNodePlacement identifies the adoption route. The placement
+// webhook still verifies the complete authorization and live identities.
+func HasExistingNodePlacement(host *ByoHost) bool {
+	var placement Placement
+	return json.Unmarshal([]byte(host.Annotations[PlacementAuthorization]), &placement) == nil && placement.Adoption != nil
 }
 
 func decodePlacement(host *ByoHost, ns *corev1.Namespace) (Placement, error) {
@@ -82,9 +93,16 @@ type PlacementConsumer struct {
 	NamespaceUID, ClusterUID, Generation, Role, BootstrapSecret string
 }
 
+// HasExistingNodeIdentity reports whether the Machine already carries evidence
+// of provisioning. A historical bootstrap reference does not make it fresh.
+func HasExistingNodeIdentity(machine *capi.Machine, infrastructure *ByoMachine) bool {
+	_, adopted := machine.Annotations[AdoptedNodeUID]
+	return adopted || machine.Spec.ProviderID != "" || infrastructure.Spec.ProviderID != "" || machine.Status.NodeRef.IsDefined()
+}
+
 func (c *PlacementConsumer) Allows(host *ByoHost, ns *corev1.Namespace) bool {
 	p, err := decodePlacement(host, ns)
-	return err == nil && p.NamespaceUID == c.NamespaceUID && p.ClusterUID == c.ClusterUID &&
+	return err == nil && p.Adoption == nil && p.NamespaceUID == c.NamespaceUID && p.ClusterUID == c.ClusterUID &&
 		p.Generation == c.Generation && p.Role == c.Role
 }
 
@@ -142,6 +160,9 @@ func ResolvePlacementConsumer(ctx context.Context, reader client.Reader, ns *cor
 	if err != nil {
 		return c, err
 	}
+	if HasExistingNodeIdentity(machine, bm) {
+		return c, fmt.Errorf("a provisioned Machine requires existing-Node adoption")
+	}
 	cluster := &capi.Cluster{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: bm.Namespace, Name: machine.Spec.ClusterName}, cluster); err != nil {
 		return c, err
@@ -150,7 +171,7 @@ func ResolvePlacementConsumer(ctx context.Context, reader client.Reader, ns *cor
 		bm.Labels[capi.ClusterNameLabel] != cluster.Name {
 		return c, fmt.Errorf("consumer lacks a live managed topology Cluster")
 	}
-	if err := verifyPlacementOwner(ctx, reader, machine, cluster, c.Role); err != nil {
+	if err := VerifyPlacementOwner(ctx, reader, machine, cluster, c.Role); err != nil {
 		return c, err
 	}
 	c.NamespaceUID, c.ClusterUID, c.BootstrapSecret = string(ns.UID), string(cluster.UID), *machine.Spec.Bootstrap.DataSecretName
@@ -184,7 +205,8 @@ func readPlacementMachine(ctx context.Context, reader client.Reader, bm *ByoMach
 	return machine, nil
 }
 
-func verifyPlacementOwner(ctx context.Context, reader client.Reader, machine *capi.Machine, cluster *capi.Cluster, role string) error {
+// VerifyPlacementOwner verifies the live control-plane or worker owners of a Machine.
+func VerifyPlacementOwner(ctx context.Context, reader client.Reader, machine *capi.Machine, cluster *capi.Cluster, role string) error {
 	if role == controlPlaneRole {
 		parent, err := readController(ctx, reader, machine, cpGroup, "KubeadmControlPlane")
 		if err != nil {

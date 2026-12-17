@@ -155,9 +155,29 @@ func main() {
 		os.Exit(1)
 	}
 
+	claimUser := ""
+	if namespace, account := os.Getenv("BYOH_POD_NAMESPACE"), os.Getenv("BYOH_SERVICE_ACCOUNT"); namespace != "" && account != "" {
+		claimUser = "system:serviceaccount:" + namespace + ":" + account
+	}
+	hostValidator := infrastructurev1beta1.NewByoHostValidator(mgr.GetScheme()).WithPlacement(mgr.GetAPIReader(), claimUser)
+	pivotReader, err := noreplacement.PivotWorkloadReaderFromEnvironment()
+	if err != nil {
+		setupLog.Error(err, "cannot configure protected pivot")
+		os.Exit(1)
+	}
+	var pivotHostValidator *infrastructurev1beta1.ByoHostValidator
+	if pivotReader != nil {
+		if claimUser == "" {
+			setupLog.Error(fmt.Errorf("missing native host claim identity"), "cannot enable protected pivot")
+			os.Exit(1)
+		}
+		pivotHostValidator = hostValidator.WithPivotPlacement(pivotReader)
+	}
+
 	if err = (&byohcontrollers.ByoMachineReconciler{
 		Client:                  mgr.GetClient(),
 		PlacementReader:         mgr.GetAPIReader(),
+		PivotHostValidator:      pivotHostValidator,
 		Scheme:                  mgr.GetScheme(),
 		ClusterCache:            clusterCache,
 		Recorder:                mgr.GetEventRecorder("byomachine-controller"),
@@ -222,11 +242,6 @@ func main() {
 		)
 	}
 
-	claimUser := ""
-	if namespace, account := os.Getenv("BYOH_POD_NAMESPACE"), os.Getenv("BYOH_SERVICE_ACCOUNT"); namespace != "" && account != "" {
-		claimUser = "system:serviceaccount:" + namespace + ":" + account
-	}
-	hostValidator := infrastructurev1beta1.NewByoHostValidator(mgr.GetScheme()).WithPlacement(mgr.GetAPIReader(), claimUser)
 	mgr.GetWebhookServer().Register("/validate-infrastructure-cluster-x-k8s-io-v1beta1-byohost", &webhook.Admission{Handler: hostValidator})
 	mgr.GetWebhookServer().Register("/validate-byoh-placement-namespace", &webhook.Admission{Handler: hostValidator})
 

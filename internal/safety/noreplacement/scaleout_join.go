@@ -87,6 +87,9 @@ func (a *scaleOutAdmission) hostJoin(ctx context.Context, req *admission.Request
 	}
 	switch {
 	case old.Spec.ByoMachineRef == nil && old.Spec.BootstrapSecret == nil && old.Spec.InstallationSecret == nil:
+		if infrav1.HasExistingNodeIdentity(live.machine, infra) {
+			return deny("a provisioned Machine cannot claim a fresh scale-out host")
+		}
 		expected.ByoMachineRef, expected.BootstrapSecret = &claimed, &bootstrap
 	case old.Spec.ByoMachineRef != nil && *old.Spec.ByoMachineRef == claimed &&
 		old.Spec.BootstrapSecret != nil && *old.Spec.BootstrapSecret == bootstrap && old.Spec.InstallationSecret == nil:

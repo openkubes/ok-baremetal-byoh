@@ -80,6 +80,9 @@ func run() error {
 		os.Getenv("BYOH_SCALE_CAPI_USER"), os.Getenv("BYOH_SCALE_PROVIDER_USER"), os.Getenv("BYOH_SCALE_BOOTSTRAP_USER"), os.Getenv("BYOH_SCALE_CLAIM_USER")); err != nil {
 		return fmt.Errorf("configure protected scale admission: %w", err)
 	}
+	if err := configurePivot(guards, mgr.GetAPIReader()); err != nil {
+		return fmt.Errorf("configure protected pivot admission: %w", err)
+	}
 
 	ws := mgr.GetWebhookServer()
 	ws.Register(noreplacement.MachineAdmissionPath, &webhook.Admission{Handler: guards.Machine})

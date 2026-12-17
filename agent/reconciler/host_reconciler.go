@@ -56,6 +56,8 @@ type HostReconciler struct {
 	// Upgrader upgrades Kubernetes on the host in place, for
 	// spec.inPlaceUpgrade. A nil Upgrader fails every upgrade.
 	Upgrader InPlaceUpgrader
+
+	localBootstrapPaths []string
 }
 
 // UpgradeUnitChecker reports the systemd units of in-place upgrades that have
@@ -138,6 +140,10 @@ func (r *HostReconciler) reconcileNormal(ctx context.Context, byoHost *infrastru
 	logger = logger.WithValues("ByoHost", byoHost.Name)
 	logger.Info("reconcile normal")
 
+	if infrastructurev1beta1.HasExistingNodePlacement(byoHost) {
+		return ctrl.Result{}, reconcileAdoptedNode(ctx, byoHost)
+	}
+
 	if byoHost.Spec.BootstrapSecret == nil {
 		logger.Info("BootstrapDataSecret not ready")
 		v1beta1conditions.MarkFalse(byoHost, infrastructurev1beta1.K8sNodeBootstrapSucceeded, infrastructurev1beta1.BootstrapDataSecretUnavailableReason, clusterv1beta1.ConditionSeverityInfo, "")
@@ -145,6 +151,11 @@ func (r *HostReconciler) reconcileNormal(ctx context.Context, byoHost *infrastru
 	}
 
 	if !v1beta1conditions.IsTrue(byoHost, infrastructurev1beta1.K8sNodeBootstrapSucceeded) {
+		if err := r.verifyFreshBootstrap(); err != nil {
+			v1beta1conditions.MarkFalse(byoHost, infrastructurev1beta1.K8sNodeBootstrapSucceeded,
+				"ExistingLocalNodeState", clusterv1beta1.ConditionSeverityError, "%v", err)
+			return ctrl.Result{}, err
+		}
 		bootstrapScript, err := r.getBootstrapScript(ctx, byoHost.Spec.BootstrapSecret.Name, byoHost.Spec.BootstrapSecret.Namespace)
 		if err != nil {
 			logger.Error(err, "error getting bootstrap script")
@@ -192,6 +203,28 @@ func (r *HostReconciler) reconcileNormal(ctx context.Context, byoHost *infrastru
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// A recreated ByoHost has no bootstrap status. Local Kubernetes state still
+// requires an independently verified attachment before using the live node.
+func (r *HostReconciler) verifyFreshBootstrap() error {
+	paths := r.localBootstrapPaths
+	if paths == nil {
+		paths = []string{
+			bootstrapSentinelFile,
+			"/etc/kubernetes/kubelet.conf",
+			"/etc/kubernetes/manifests/kube-apiserver.yaml",
+			"/var/lib/kubelet/pki/kubelet-client-current.pem",
+		}
+	}
+	for _, path := range paths {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("local Kubernetes state exists at %s; verify the existing Node attachment before bootstrap", path)
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("cannot verify local Kubernetes state at %s: %w", path, err)
+		}
+	}
+	return nil
 }
 
 // executeInstallerController runs the install script, and keeps the uninstall

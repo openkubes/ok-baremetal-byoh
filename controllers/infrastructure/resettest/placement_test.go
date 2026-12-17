@@ -167,6 +167,31 @@ func TestPlacementNativeClaimAndFencing(t *testing.T) {
 		bm.OwnerReferences = owned
 		g.Expect(s.admin.Update(s.ctx, bm)).To(Succeed())
 
+		// The same valid reservation and historical bootstrap Secret reference
+		// must stop working as soon as either resource reports an existing Node.
+		machine := &capi.Machine{}
+		g.Expect(s.admin.Get(s.ctx, client.ObjectKeyFromObject(bm), machine)).To(Succeed())
+		providerID := "byoh://" + host.Name + "/existing"
+		machine.Spec.ProviderID = providerID
+		g.Expect(s.admin.Update(s.ctx, machine)).To(Succeed())
+		g.Expect(claim()).To(MatchError(ContainSubstring("requires existing-Node adoption")))
+		machine.Spec.ProviderID = ""
+		g.Expect(s.admin.Update(s.ctx, machine)).To(Succeed())
+		machine.Status.NodeRef.Name = host.Name
+		g.Expect(s.admin.Status().Update(s.ctx, machine)).To(Succeed())
+		g.Expect(claim()).To(MatchError(ContainSubstring("requires existing-Node adoption")))
+		machine.Status.NodeRef.Name = ""
+		g.Expect(s.admin.Status().Update(s.ctx, machine)).To(Succeed())
+		bm.Spec.ProviderID = providerID
+		g.Expect(s.admin.Update(s.ctx, bm)).To(Succeed())
+		g.Expect(claim()).To(MatchError(ContainSubstring("requires existing-Node adoption")))
+		bm.Spec.ProviderID = ""
+		g.Expect(s.admin.Update(s.ctx, bm)).To(Succeed())
+		unclaimed := &byoh.ByoHost{}
+		g.Expect(s.admin.Get(s.ctx, client.ObjectKeyFromObject(host), unclaimed)).To(Succeed())
+		g.Expect(unclaimed.Spec.ByoMachineRef).To(BeNil())
+		g.Expect(unclaimed.Spec.BootstrapSecret).To(BeNil())
+
 		grant := host.Annotations[byoh.PlacementAuthorization]
 		var foreign byoh.Placement
 		g.Expect(json.Unmarshal([]byte(grant), &foreign)).To(Succeed())

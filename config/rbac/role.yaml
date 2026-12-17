@@ -58,6 +58,12 @@ rules:
   verbs:
   - approve
 - apiGroups:
+  - bootstrap.cluster.x-k8s.io
+  resources:
+  - kubeadmconfigs
+  verbs:
+  - get
+- apiGroups:
   - cluster.x-k8s.io
   resources:
   - clusters

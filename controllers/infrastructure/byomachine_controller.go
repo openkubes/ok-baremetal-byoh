@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"regexp"
 	"strings"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/cluster-api/controllers/clustercache"
@@ -71,10 +71,11 @@ func requeuePeriodOrDefault(period time.Duration) time.Duration {
 // ByoMachineReconciler reconciles a ByoMachine object
 type ByoMachineReconciler struct {
 	client.Client
-	PlacementReader client.Reader
-	Scheme          *runtime.Scheme
-	ClusterCache    clustercache.ClusterCache
-	Recorder        events.EventRecorder
+	PlacementReader    client.Reader
+	PivotHostValidator *infrav1.ByoHostValidator
+	Scheme             *runtime.Scheme
+	ClusterCache       clustercache.ClusterCache
+	Recorder           events.EventRecorder
 	// RequeuePeriod is the interval to check again while the ByoMachine waits
 	// for a free ByoHost or for the installer config. DefaultRequeuePeriod is
 	// used when it is not set.
@@ -97,6 +98,7 @@ type ByoMachineReconciler struct {
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machinedeployments;machinesets,verbs=get
 // +kubebuilder:rbac:groups=controlplane.cluster.x-k8s.io,resources=kubeadmcontrolplanes,verbs=get
+// +kubebuilder:rbac:groups=bootstrap.cluster.x-k8s.io,resources=kubeadmconfigs,verbs=get
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -169,12 +171,28 @@ func (r *ByoMachineReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}()
 
 	// Fetch the BYOHost which is referencing this machine, if any
-	refByoHost, err := r.FetchAttachedByoHost(ctx, byoMachine)
+	_, adopted := machine.Annotations[infrav1.AdoptedNodeUID]
+	refByoHost, err := r.reconcileAttachment(ctx, byoMachine, adopted)
 	if err != nil {
+		if adopted {
+			byoMachine.Status.Ready = false
+			v1beta1conditions.MarkFalse(byoMachine, infrav1.BYOHostReady,
+				infrav1.ExistingNodeNeedsAttachmentReason, clusterv1beta1.ConditionSeverityWarning,
+				"the live adopted host attachment could not be verified")
+		}
 		return ctrl.Result{}, err
 	}
 	if refByoHost != nil {
 		logger = logger.WithValues("BYOHost", refByoHost.Name)
+	}
+	if adopted && refByoHost == nil && r.PivotHostValidator != nil && machine.DeletionTimestamp.IsZero() && byoMachine.DeletionTimestamp.IsZero() {
+		byoMachine.Status.Ready = false
+		v1beta1conditions.MarkFalse(byoMachine, infrav1.BYOHostReady,
+			infrav1.ExistingNodeNeedsAttachmentReason, clusterv1beta1.ConditionSeverityWarning,
+			"existing Machine requires a verified UID-bound ByoHost attachment")
+		// A protected target remains paused during adoption. The only write in
+		// this branch is the approved attachment while the target slot authorizes it.
+		return r.attachExistingNode(ctx, machine, byoMachine)
 	}
 
 	// Create the machine scope
@@ -212,29 +230,71 @@ func (r *ByoMachineReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 // ByoMachine of the same name, which is left when an administrator removes the
 // finalizer of a ByoMachine, is not attached to this one.
 func (r *ByoMachineReconciler) FetchAttachedByoHost(ctx context.Context, byoMachine *infrav1.ByoMachine) (*infrav1.ByoHost, error) {
+	return attachedByoHost(ctx, r.Client, byoMachine, client.MatchingFields{byoHostByoMachineNameField: byoMachine.Name})
+}
+
+func (r *ByoMachineReconciler) reconcileAttachment(ctx context.Context, byoMachine *infrav1.ByoMachine, adopted bool) (*infrav1.ByoHost, error) {
+	if !adopted {
+		return r.FetchAttachedByoHost(ctx, byoMachine)
+	}
+	if r.PlacementReader == nil {
+		return nil, errors.New("the live adopted host attachment reader is unavailable")
+	}
+	return attachedByoHost(ctx, r.PlacementReader, byoMachine)
+}
+
+func (r *ByoMachineReconciler) attachExistingNode(ctx context.Context, machine *clusterv1.Machine, infrastructure *infrav1.ByoMachine) (ctrl.Result, error) {
+	provider, hasPrefix := strings.CutPrefix(machine.Spec.ProviderID, ProviderIDPrefix)
+	name, suffix, qualified := strings.Cut(provider, "/")
+	if !hasPrefix || !qualified || suffix == "" || len(validation.IsDNS1123Subdomain(name)) != 0 ||
+		infrastructure.Spec.ProviderID != machine.Spec.ProviderID {
+		return ctrl.Result{}, errors.New("the imported Machine and ByoMachine must name the same existing host")
+	}
+	host := &infrav1.ByoHost{}
+	err := r.PlacementReader.Get(ctx, client.ObjectKey{Namespace: infrastructure.Namespace, Name: name}, host)
+	wait := ctrl.Result{RequeueAfter: requeuePeriodOrDefault(r.RequeuePeriod)}
+	if apierrors.IsNotFound(err) {
+		return wait, nil
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !infrav1.HasExistingNodePlacement(host) {
+		return wait, nil
+	}
+	next := host.DeepCopy()
+	next.Spec.ByoMachineRef = &infrav1.ByoMachineReference{Name: infrastructure.Name, UID: infrastructure.UID}
+	if err := r.PivotHostValidator.VerifyExistingNodeAttachment(ctx, host, next, infrastructure); err != nil {
+		return ctrl.Result{}, err
+	}
+	patch, err := protectedHostClaimPatch(host, next)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.Client.Patch(ctx, next, patch); err != nil && !apierrors.IsConflict(err) {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: claimConflictRequeueAfter}, nil
+}
+
+func attachedByoHost(ctx context.Context, reader client.Reader, byoMachine *infrav1.ByoMachine, options ...client.ListOption) (*infrav1.ByoHost, error) {
 	logger := log.FromContext(ctx)
 
 	hostsList := &infrav1.ByoHostList{}
 	// A ByoMachine only takes a ByoHost in its own namespace (see attachByoHost).
-	err := r.Client.List(
-		ctx,
-		hostsList,
-		client.InNamespace(byoMachine.Namespace),
-		client.MatchingFields{byoHostByoMachineNameField: byoMachine.Name},
-	)
+	err := reader.List(ctx, hostsList, append(options, client.InNamespace(byoMachine.Namespace))...)
 	if err != nil {
 		return nil, err
 	}
 	var attached *infrav1.ByoHost
 	for i := range hostsList.Items {
 		host := &hostsList.Items[i]
-		if host.Spec.ByoMachineRef == nil || host.Spec.ByoMachineRef.UID != byoMachine.UID {
+		if host.Spec.ByoMachineRef == nil || host.Spec.ByoMachineRef.Name != byoMachine.Name || host.Spec.ByoMachineRef.UID != byoMachine.UID {
 			logger.Info("Ignoring a ByoHost that is attached to an earlier ByoMachine of the same name", "byohost", host.Name)
 			continue
 		}
 		if attached != nil {
-			logger.Info("Ignoring a ByoHost, as more than one ByoHost is attached to the ByoMachine", "byohost", host.Name, "attachedByoHost", attached.Name)
-			continue
+			return nil, fmt.Errorf("ByoMachine %s/%s UID %s has multiple ByoHost attachments", byoMachine.Namespace, byoMachine.Name, byoMachine.UID)
 		}
 		attached = host
 	}
@@ -378,7 +438,17 @@ func (r *ByoMachineReconciler) reconcileNormal(ctx context.Context, machineScope
 
 	controllerutil.AddFinalizer(machineScope.ByoMachine, infrav1.MachineFinalizer)
 
-	if machineScope.ByoMachine.Spec.InstallerRef != nil {
+	// A transferred Machine can retain its historical bootstrap reference.
+	// Its existing Node requires an explicit reattachment before normal reconciliation.
+	existing := infrav1.HasExistingNodeIdentity(machineScope.Machine, machineScope.ByoMachine)
+	if existing && machineScope.ByoHost == nil {
+		machineScope.ByoMachine.Status.Ready = false
+		v1beta1conditions.MarkFalse(machineScope.ByoMachine, infrav1.BYOHostReady,
+			infrav1.ExistingNodeNeedsAttachmentReason, clusterv1beta1.ConditionSeverityWarning,
+			"existing Machine requires a verified UID-bound ByoHost attachment")
+		return ctrl.Result{}, nil
+	}
+	if !existing && machineScope.ByoMachine.Spec.InstallerRef != nil {
 		if err := r.createInstallerConfig(ctx, machineScope); err != nil {
 			logger.Error(err, "create installer config failed")
 			return ctrl.Result{}, err
@@ -389,6 +459,17 @@ func (r *ByoMachineReconciler) reconcileNormal(ctx context.Context, machineScope
 		logger.Info("Cluster infrastructure is not ready yet")
 		v1beta1conditions.MarkFalse(machineScope.ByoMachine, infrav1.BYOHostReady, infrav1.WaitingForClusterInfrastructureReason, clusterv1beta1.ConditionSeverityInfo, "")
 		return reconcile.Result{}, nil
+	}
+
+	if existing {
+		result, err := r.updateNodeProviderID(ctx, machineScope)
+		if err != nil {
+			machineScope.ByoMachine.Status.Ready = false
+			v1beta1conditions.MarkFalse(machineScope.ByoMachine, infrav1.BYOHostReady,
+				infrav1.ExistingNodeIdentityUnverifiedReason, clusterv1beta1.ConditionSeverityWarning,
+				"existing workload Node identity could not be verified")
+		}
+		return result, err
 	}
 
 	if machineScope.Machine.Spec.Bootstrap.DataSecretName == nil {
@@ -432,22 +513,28 @@ func (r *ByoMachineReconciler) reconcileNormal(ctx context.Context, machineScope
 
 func (r *ByoMachineReconciler) updateNodeProviderID(ctx context.Context, machineScope *byoMachineScope) (ctrl.Result, error) {
 	logger := log.FromContext(ctx).WithValues("cluster", machineScope.Cluster.Name)
-	remoteClient, err := r.getRemoteClient(ctx, machineScope.ByoMachine)
+	_, adopted := machineScope.Machine.Annotations[infrav1.AdoptedNodeUID]
+	remoteClient, err := r.getRemoteClient(ctx, machineScope.ByoMachine, adopted)
 	if err != nil {
 		logger.Error(err, "failed to get remote client")
 		return ctrl.Result{}, err
 	}
 
-	providerID, err := r.setNodeProviderID(ctx, remoteClient, machineScope.ByoHost)
+	providerID, err := r.setNodeProviderID(ctx, remoteClient, machineScope)
 	if err != nil {
 		logger.Error(err, "failed to set node providerID")
-		r.Recorder.Eventf(machineScope.ByoMachine, machineScope.ByoHost, corev1.EventTypeWarning, "SetNodeProviderFailed", "SetNodeProviderID", "Node %s does not exist", machineScope.ByoHost.Name)
+		r.Recorder.Eventf(machineScope.ByoMachine, machineScope.ByoHost, corev1.EventTypeWarning, "SetNodeProviderFailed", "SetNodeProviderID", "Could not verify or assign the provider identity of Node %s", machineScope.ByoHost.Name)
 		return ctrl.Result{}, err
 	}
 
+	existing := infrav1.HasExistingNodeIdentity(machineScope.Machine, machineScope.ByoMachine)
 	machineScope.ByoMachine.Spec.ProviderID = providerID
 	machineScope.ByoMachine.Status.Ready = true
 	v1beta1conditions.MarkTrue(machineScope.ByoMachine, infrav1.BYOHostReady)
+	if existing {
+		r.Recorder.Eventf(machineScope.ByoMachine, machineScope.ByoHost, corev1.EventTypeNormal, "ExistingNodeVerified", "VerifyNodeIdentity", "Verified existing Node %s", machineScope.ByoHost.Name)
+		return ctrl.Result{}, nil
+	}
 	r.Recorder.Eventf(machineScope.ByoMachine, machineScope.ByoHost, corev1.EventTypeNormal, "NodeProvisionedSucceeded", "SetNodeProviderID", "Provisioned Node %s", machineScope.ByoHost.Name)
 	return ctrl.Result{}, nil
 }
@@ -524,7 +611,25 @@ func (r *ByoMachineReconciler) ClusterToByoMachines(logger logr.Logger) handler.
 
 // setNodeProviderID patches the provider id to the node using
 // client pointing to workload cluster
-func (r *ByoMachineReconciler) setNodeProviderID(ctx context.Context, remoteClient client.Client, host *infrav1.ByoHost) (string, error) {
+func (r *ByoMachineReconciler) setNodeProviderID(ctx context.Context, remoteClient client.Client, scope *byoMachineScope) (string, error) {
+	host := scope.ByoHost
+	machineProviderID := scope.Machine.Spec.ProviderID
+	infraProviderID := scope.ByoMachine.Spec.ProviderID
+	if machineProviderID != "" && infraProviderID != "" && machineProviderID != infraProviderID {
+		return "", errors.New("Machine and ByoMachine provider identities differ")
+	}
+	expectedProviderID := machineProviderID
+	if expectedProviderID == "" {
+		expectedProviderID = infraProviderID
+	}
+	adoptedUID, adopted := scope.Machine.Annotations[infrav1.AdoptedNodeUID]
+	if adopted && (adoptedUID == "" || expectedProviderID == "") {
+		return "", errors.New("adopted Machine requires a sealed Node UID and recorded provider identity")
+	}
+	if reference := scope.Machine.Status.NodeRef; reference.IsDefined() && (reference.Name != host.Name || expectedProviderID == "") {
+		return "", errors.New("existing Machine Node reference requires a matching host and recorded provider identity")
+	}
+
 	node := &corev1.Node{}
 	key := client.ObjectKey{Name: host.Name, Namespace: host.Namespace}
 	err := remoteClient.Get(ctx, key, node)
@@ -532,13 +637,14 @@ func (r *ByoMachineReconciler) setNodeProviderID(ctx context.Context, remoteClie
 		return "", err
 	}
 
+	if adopted && (string(node.UID) != adoptedUID || !node.DeletionTimestamp.IsZero()) {
+		return "", errors.New("live workload Node differs from the sealed adoption identity")
+	}
+	if expectedProviderID != "" && node.Spec.ProviderID != expectedProviderID {
+		return "", errors.New("workload Node provider identity differs from the recorded Machine identity")
+	}
 	if node.Spec.ProviderID != "" {
-		var match bool
-		match, err = regexp.MatchString(fmt.Sprintf("%s%s/.+", ProviderIDPrefix, host.Name), node.Spec.ProviderID)
-		if err != nil {
-			return "", err
-		}
-		if match {
+		if suffix, ok := strings.CutPrefix(node.Spec.ProviderID, ProviderIDPrefix+host.Name+"/"); ok && suffix != "" {
 			return node.Spec.ProviderID, nil
 		}
 		return "", errors.New("invalid format for node.Spec.ProviderID")
@@ -554,10 +660,13 @@ func (r *ByoMachineReconciler) setNodeProviderID(ctx context.Context, remoteClie
 	return node.Spec.ProviderID, helper.Patch(ctx, node)
 }
 
-func (r *ByoMachineReconciler) getRemoteClient(ctx context.Context, byoMachine *infrav1.ByoMachine) (client.Client, error) {
+func (r *ByoMachineReconciler) getRemoteClient(ctx context.Context, byoMachine *infrav1.ByoMachine, live bool) (client.Client, error) {
 	cluster, err := util.GetClusterFromMetadata(ctx, r.Client, byoMachine.ObjectMeta)
 	if err != nil {
 		return nil, err
+	}
+	if live {
+		return r.ClusterCache.GetUncachedClient(ctx, util.ObjectKey(cluster))
 	}
 	remoteClient, err := r.ClusterCache.GetClient(ctx, util.ObjectKey(cluster))
 	if err != nil {
@@ -698,21 +807,10 @@ func (r *ByoMachineReconciler) attachByoHost(ctx context.Context, machineScope *
 	// and two ByoMachines would take the same host.
 	patch := client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
 	if protected {
-		type patchOperation struct {
-			Operation string `json:"op"`
-			Path      string `json:"path"`
-			Value     any    `json:"value"`
+		patch, err = protectedHostClaimPatch(base, &host)
+		if err != nil {
+			return ctrl.Result{}, err
 		}
-		const test = "test"
-		data, encodeErr := json.Marshal([]patchOperation{
-			{Operation: test, Path: "/metadata/uid", Value: base.UID},
-			{Operation: test, Path: "/metadata/resourceVersion", Value: base.ResourceVersion},
-			{Operation: "replace", Path: "/spec", Value: host.Spec},
-		})
-		if encodeErr != nil {
-			return ctrl.Result{}, encodeErr
-		}
-		patch = client.RawPatch(types.JSONPatchType, data)
 	}
 	err = r.Client.Patch(ctx, &host, patch)
 	if apierrors.IsConflict(err) {
@@ -727,6 +825,23 @@ func (r *ByoMachineReconciler) attachByoHost(ctx context.Context, machineScope *
 	logger.Info("Successfully attached Byohost", "byohost", host.Name)
 	machineScope.ByoHost = &host
 	return ctrl.Result{}, nil
+}
+
+func protectedHostClaimPatch(base, next *infrav1.ByoHost) (client.Patch, error) {
+	type patchOperation struct {
+		Operation string `json:"op"`
+		Path      string `json:"path"`
+		Value     any    `json:"value"`
+	}
+	data, err := json.Marshal([]patchOperation{
+		{Operation: "test", Path: "/metadata/uid", Value: base.UID},
+		{Operation: "test", Path: "/metadata/resourceVersion", Value: base.ResourceVersion},
+		{Operation: "replace", Path: "/spec", Value: next.Spec},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return client.RawPatch(types.JSONPatchType, data), nil
 }
 
 func (r *ByoMachineReconciler) placementCandidates(ctx context.Context, scope *byoMachineScope, candidates []infrav1.ByoHost) ([]infrav1.ByoHost, bool, error) {
