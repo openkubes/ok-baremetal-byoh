@@ -5,7 +5,9 @@
 # Read-only preflight of an in-place upgrade of a BYOH cluster (default: 3 control planes,
 # 2 workers). Usage: preflight.sh TARGET_VERSION [EXPECTED_CONTROL_PLANES EXPECTED_WORKERS]
 # Exit 0 READY, 2 BLOCKED (every failed check is listed), 1 error.
+# OKX_DIRECT_CONTROL_PLANES: v1
 # Optional: GW_SSH="ssh -o UserKnownHostsFile=... -o StrictHostKeyChecking=yes root@GW" adds the HAProxy check;
+# OKX_DIRECT_CONTROL_PLANES instead verifies the workload listener and each approved control-plane API directly.
 # OKX_CILIUM_PRERELEASE=<version> approves a pinned Cilium pre-release of cilium-compat.json for this run.
 . "$(dirname "$0")/lib.sh"
 
@@ -81,7 +83,10 @@ oimg=$(w -n kube-system get deploy cilium-operator -o jsonpath='{.spec.template.
 # A pre-release passes only when pinned in cilium-compat.json and approved for this run (OKX_CILIUM_PRERELEASE).
 cdetail=$(python3 -I "$HERE/cilium_compat.py" "$HERE/cilium-compat.json" "$cimg" "$oimg" "$TARGET" "${OKX_CILIUM_PRERELEASE:-}") && cc=ok || cc=no
 check "Cilium supports ${TARGET%.*}" "$cc" "$cdetail"
-if [ -n "${GW_SSH:-}" ]; then
+if [ -n "${OKX_DIRECT_CONTROL_PLANES:-}" ]; then
+	if direct_api_health; then direct=ok; else direct=no; fi
+	check "direct workload APIs" "$direct" "workload listener and reviewed control-plane endpoints"
+elif [ -n "${GW_SSH:-}" ]; then
 	up=$($GW_SSH "journalctl -u haproxy -o cat --no-pager | grep -E 'is (UP|DOWN)' | tail -1" || true)
 	active=$(grep -o '[0-9] active' <<<"$up" | cut -d' ' -f1)
 	check "HAProxy backends" "$(is "${active:-}" "$CPS")" "${up:-no events}"

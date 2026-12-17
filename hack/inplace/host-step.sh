@@ -4,6 +4,7 @@
 #
 # One host at a time through an in-place upgrade, in an approved order.
 #   host-step.sh members                  read-only: the etcd member IDs, for ETCD_MEMBERS
+#   host-step.sh api-health               read-only: the direct workload listener and control-plane APIs
 #   host-step.sh next TARGET              read-only: which host Cluster API updates now, and whether it is the next
 #                                         host of SEQUENCE waiting for its approval (exit 0 = APPROVE, 2 hold, 3 STOP)
 #   host-step.sh verify TARGET HOST       read-only: HOST is done (agent Succeeded, Node Ready at TARGET, Machine no
@@ -14,12 +15,13 @@
 #                                         annotation on that one ByoHost, bound to its resourceVersion
 # Required besides lib.sh: SEQUENCE (comma-separated ByoHost names in the order Cluster API offers them),
 # UIDS_BASELINE (uids.py snapshot taken before the version patch), ETCD_MEMBERS (comma-separated member IDs from
-# `members` before the first host), GW_SSH (pinned ssh to the gateway, for the HAProxy check).
-# Health gate: all Nodes Ready, etcd healthy with exactly ETCD_MEMBERS, Cilium and CoreDNS ready, HAProxy backends all
+# `members` before the first host), GW_SSH for HAProxy or OKX_DIRECT_CONTROL_PLANES for direct API checks.
+# OKX_DIRECT_CONTROL_PLANES: v1
+# Health gate: all Nodes Ready, etcd healthy with exactly ETCD_MEMBERS, Cilium and CoreDNS ready, API backends all
 # active, no Machine, ByoMachine, ByoHost or Node added, removed or replaced since UIDS_BASELINE.
 . "$(dirname "$0")/lib.sh"
 
-mode=${1:?usage: host-step.sh members | next TARGET | verify TARGET HOST | gate TARGET HOST | approve TARGET HOST}
+mode=${1:?usage: host-step.sh members | api-health | next TARGET | verify TARGET HOST | gate TARGET HOST | approve TARGET HOST}
 APPROVAL=inplace.openkubes.org/approved-upgrade
 
 collect() {
@@ -51,8 +53,14 @@ health() { # health TARGET: prints the checks, returns the number of failures
 	ok "$(is "$crdy" "$cdes")" "Cilium ready $crdy/$cdes"
 	dns=$(w -n kube-system get deploy coredns -o jsonpath='{.status.readyReplicas}/{.spec.replicas}')
 	ok "$(is "${dns%/*}" "${dns#*/}")" "CoreDNS ready $dns"
-	up=$($GW_SSH "journalctl -u haproxy -o cat --no-pager | grep -E 'is (UP|DOWN)' | tail -1" || true)
-	ok "$(is "$(grep -o '[0-9] active' <<<"$up" | cut -d' ' -f1)" "$cps")" "HAProxy backends: ${up:-no events}"
+	if [ -n "${OKX_DIRECT_CONTROL_PLANES:-}" ]; then
+		if direct_api_health; then ok ok "workload listener and all direct API backends ready"; else
+			ok no "direct workload API health or identity check failed"
+		fi
+	else
+		up=$($GW_SSH "journalctl -u haproxy -o cat --no-pager | grep -E 'is (UP|DOWN)' | tail -1" || true)
+		ok "$(is "$(grep -o '[0-9] active' <<<"$up" | cut -d' ' -f1)" "$cps")" "HAProxy backends: ${up:-no events}"
+	fi
 	python3 -I "$HERE/uids.py" snapshot "$TMPD/machines.json" "$TMPD/byomachines.json" "$TMPD/byohosts.json" "$TMPD/nodes.json" > "$TMPD/uids-now.json"
 	if python3 -I "$HERE/uids.py" compare "$UIDS_BASELINE" "$TMPD/uids-now.json" > "$TMPD/uids-compare.txt"; then
 		ok ok "no Machine, ByoMachine, ByoHost or Node added, removed or replaced since $(basename "$UIDS_BASELINE")"
@@ -76,9 +84,17 @@ case $mode in
 members)
 	members
 	;;
+api-health)
+	[ -n "${OKX_DIRECT_CONTROL_PLANES:-}" ] && direct_api_health
+	;;
 next | verify | gate | approve)
 	TARGET=${2:?TARGET}
-	: "${SEQUENCE:?set SEQUENCE}" "${UIDS_BASELINE:?set UIDS_BASELINE}" "${ETCD_MEMBERS:?set ETCD_MEMBERS}" "${GW_SSH:?set GW_SSH}"
+	: "${SEQUENCE:?set SEQUENCE}" "${UIDS_BASELINE:?set UIDS_BASELINE}" "${ETCD_MEMBERS:?set ETCD_MEMBERS}"
+	if [ -n "${OKX_DIRECT_CONTROL_PLANES:-}" ]; then
+		[ -z "${GW_SSH:-}" ] || { echo "refused: both direct and gateway health checks were selected" >&2; exit 1; }
+	else
+		: "${GW_SSH:?set GW_SSH or OKX_DIRECT_CONTROL_PLANES}"
+	fi
 	[ -s "$UIDS_BASELINE" ] || { echo "UIDS_BASELINE $UIDS_BASELINE is missing or empty" >&2; exit 1; }
 	command -v jq >/dev/null || { echo "jq is required" >&2; exit 1; }
 	collect
@@ -120,7 +136,7 @@ next | verify | gate | approve)
 	echo "$(ts) approved $HOST -> $TARGET (resourceVersion $rv); monitor with progress.sh / monitor.sh, then: host-step.sh verify $TARGET $HOST"
 	;;
 *)
-	echo "usage: host-step.sh members | next TARGET | verify TARGET HOST | gate TARGET HOST | approve TARGET HOST" >&2
+	echo "usage: host-step.sh members | api-health | next TARGET | verify TARGET HOST | gate TARGET HOST | approve TARGET HOST" >&2
 	exit 2
 	;;
 esac
