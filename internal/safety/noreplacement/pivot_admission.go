@@ -165,9 +165,11 @@ func (g *InPlaceGuards) SetProtectedPivot(target client.Reader, workload func(co
 		return errors.New("protected pivot requires the configured Machine, infrastructure, intent and grant Guard handlers")
 	}
 	if target == nil || workload == nil || !scaleControllerUser.MatchString(importer) || g.Grant.actors.resolve(importer) != ActorOther ||
+		importer == pinnedPivotKCPUser || hostWriter == pinnedPivotKCPUser || g.Grant.actors.resolve(pinnedPivotKCPUser) != ActorOther ||
 		!scaleControllerUser.MatchString(hostWriter) || importer == hostWriter || g.Grant.actors.resolve(hostWriter) != ActorOther ||
 		(g.Machine.scale != nil && (importer == g.Machine.scale.capiUser || importer == g.Machine.scale.byohUser ||
-			importer == g.Machine.scale.bootstrapUser || importer == g.Grant.scaleOutClaimUser || hostWriter != g.Machine.scale.byohUser)) {
+			importer == g.Machine.scale.bootstrapUser || importer == g.Grant.scaleOutClaimUser || hostWriter != g.Machine.scale.byohUser ||
+			pinnedPivotKCPUser == g.Machine.scale.capiUser || pinnedPivotKCPUser == g.Machine.scale.bootstrapUser || pinnedPivotKCPUser == g.Grant.scaleOutClaimUser)) {
 		return errors.New("protected Machine adoption requires independent authenticated readers and distinct import and native host principals")
 	}
 	scheme := runtime.NewScheme()

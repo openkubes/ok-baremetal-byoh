@@ -150,6 +150,9 @@ func (h *ByoMachineAdmissionHandler) pivotBootstrap(ctx context.Context, req *ad
 		pausedBootstrapStatus(old, next) {
 		return allow(), true
 	}
+	if h.historicalBootstrapUpgrade(ctx, req, old, next, reg) {
+		return allow(), true
+	}
 	return deny("the adopted bootstrap configuration must remain paused and cannot publish bootstrap data"), true
 }
 
