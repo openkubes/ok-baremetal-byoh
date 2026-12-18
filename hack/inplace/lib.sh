@@ -9,6 +9,8 @@
 #   MGMT_SERVER, MGMT_CA_SHA256     its expected API URL and sha256 of the context's
 #                                   certificate-authority-data string (required)
 #   NS, CLUSTER, CLUSTER_UID        namespace, name and UID of the workload Cluster (required)
+#   OKX_PIVOT_OPERATOR_REQUEST and OKX_PIVOT_OPERATOR_REQUEST_SHA256
+#                                   explicitly approved workload operator input after protected Pivot
 set -euo pipefail
 
 : "${MGMT_KUBECONFIG:?set MGMT_KUBECONFIG}" "${MGMT_CONTEXT:?set MGMT_CONTEXT}" "${NS:?set NS}" "${CLUSTER:?set CLUSTER}"
@@ -33,12 +35,19 @@ _uid=$(k -n "$NS" get cluster "$CLUSTER" -o jsonpath='{.metadata.uid}')
 # private temporary directory of this run) must point at the Cluster's
 # controlPlaneEndpoint and trust the CA of its <cluster>-ca Secret. Checked here, in
 # the main shell, so that a refusal stops the script; w names its single context.
-k -n "$NS" get secret "$CLUSTER-kubeconfig" -o jsonpath='{.data.value}' | base64 -d > "$TMPD/workload.kubeconfig"
-chmod 600 "$TMPD/workload.kubeconfig"
-_endpoint=$(k -n "$NS" get cluster "$CLUSTER" -o jsonpath='https://{.spec.controlPlaneEndpoint.host}:{.spec.controlPlaneEndpoint.port}')
-WCTX=$(kubectl --kubeconfig "$TMPD/workload.kubeconfig" config view --raw -o json |
-	python3 -I "$HERE/kubeconfig_identity.py" workload "$_endpoint" "$(k -n "$NS" get secret "$CLUSTER-ca" -o jsonpath='{.data.tls\.crt}')") ||
-	{ echo "refused: workload kubeconfig identity" >&2; exit 1; }
+# A completed protected Pivot can use the separate approved workload operator instead.
+if [ -n "${OKX_PIVOT_OPERATOR_REQUEST:-}${OKX_PIVOT_OPERATOR_REQUEST_SHA256:-}" ]; then
+	WCTX=$(python3 -I "$HERE/pivot_operator.py" "${OKX_PIVOT_OPERATOR_REQUEST:-}" "${OKX_PIVOT_OPERATOR_REQUEST_SHA256:-}" \
+		"$MGMT_KUBECONFIG" "$MGMT_CONTEXT" "$NS" "$CLUSTER" "$CLUSTER_UID" "$TMPD") ||
+		{ echo "refused: post-Pivot workload operator identity" >&2; exit 1; }
+else
+	k -n "$NS" get secret "$CLUSTER-kubeconfig" -o jsonpath='{.data.value}' | base64 -d > "$TMPD/workload.kubeconfig"
+	chmod 600 "$TMPD/workload.kubeconfig"
+	_endpoint=$(k -n "$NS" get cluster "$CLUSTER" -o jsonpath='https://{.spec.controlPlaneEndpoint.host}:{.spec.controlPlaneEndpoint.port}')
+	WCTX=$(kubectl --kubeconfig "$TMPD/workload.kubeconfig" config view --raw -o json |
+		python3 -I "$HERE/kubeconfig_identity.py" workload "$_endpoint" "$(k -n "$NS" get secret "$CLUSTER-ca" -o jsonpath='{.data.tls\.crt}')") ||
+		{ echo "refused: workload kubeconfig identity" >&2; exit 1; }
+fi
 
 # w runs kubectl against the workload cluster.
 w() { kubectl --kubeconfig "$TMPD/workload.kubeconfig" --context "$WCTX" --request-timeout=20s "$@"; }
