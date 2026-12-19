@@ -105,8 +105,8 @@ rules:
 	as := func(user string) client.Client {
 		u := rest.CopyConfig(cfg)
 		u.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters", "system:authenticated"}}
-		k, err := client.New(u, client.Options{Scheme: scheme})
-		must(err)
+		k, clientErr := client.New(u, client.Options{Scheme: scheme})
+		must(clientErr)
 		return k
 	}
 
@@ -141,8 +141,8 @@ rules:
 	}
 	cloned := map[string]any{"cluster.x-k8s.io/cloned-from-name": "ha1-cp"}
 	apply := func(u *unstructured.Unstructured, opts ...client.PatchOption) error {
-		data, err := json.Marshal(u.Object)
-		must(err)
+		data, marshalErr := json.Marshal(u.Object)
+		must(marshalErr)
 		return c.Patch(ctx, u, client.RawPatch(types.ApplyPatchType, data), append([]client.PatchOption{client.FieldOwner(kcpManager), client.ForceOwnership}, opts...)...)
 	}
 	must(apply(infra(cloned, nil)))
@@ -194,8 +194,8 @@ rules:
 	}
 	grant := func(fixture, targetUID string) *corev1.ConfigMap {
 		t.Helper()
-		raw, err := os.ReadFile(filepath.Join("..", "testdata", fixture))
-		must(err)
+		raw, readErr := os.ReadFile(filepath.Join("..", "testdata", fixture))
+		must(readErr)
 		cm := &corev1.ConfigMap{}
 		must(json.Unmarshal(raw, cm))
 		cm.Namespace = ns

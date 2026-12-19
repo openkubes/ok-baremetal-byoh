@@ -261,16 +261,25 @@ func (h *GrantConfigMapAdmissionHandler) Handle(ctx context.Context, req admissi
 		}
 		d = evaluateScaleOutConfigMap(op, actor, req.UserInfo.Username == h.scaleOutClaimUser, oldCM, newCM, time.Now())
 	} else {
-		d = GuardGrantConfigMap(op, actor, oldCM, newCM)
-		if d.Allowed && op == Create && !matchesGrantObjectName(name, newCM.Data[grantKeyGrantID]) {
-			return admission.Denied("upgrade grant name must be bound to the grant ID")
-		}
+		d = evaluateNamedUpgradeGrant(op, actor, name, oldCM, newCM)
 	}
+	return grantConfigMapResponse(d, op, name, oldCM, newCM)
+}
+
+func evaluateNamedUpgradeGrant(op Operation, actor GrantActor, name string, oldCM, newCM *corev1.ConfigMap) Decision {
+	d := GuardGrantConfigMap(op, actor, oldCM, newCM)
+	if d.Allowed && op == Create && !matchesGrantObjectName(name, newCM.Data[grantKeyGrantID]) {
+		return deny("upgrade grant name must be bound to the grant ID")
+	}
+	return d
+}
+
+func grantConfigMapResponse(d Decision, op Operation, name string, oldCM, newCM *corev1.ConfigMap) admission.Response {
 	if !d.Allowed {
 		return admission.Denied(d.Reason)
 	}
 	response := admission.Allowed("grant ConfigMap policy satisfied")
-	if op == Update && newCM != nil && newCM.Data[GrantRevokedKey] == "true" &&
+	if op == Update && newCM != nil && newCM.Data[GrantRevokedKey] == labelValueTrue &&
 		!strings.HasPrefix(name, scaleOutGrantPrefix) {
 		response.AuditAnnotations = map[string]string{"upgrade-grant-revoked": string(oldCM.UID)}
 	}

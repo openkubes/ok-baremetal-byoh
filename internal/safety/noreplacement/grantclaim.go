@@ -65,16 +65,8 @@ func EvaluateGrantConfigMap(
 		if _, revoked := oldData[GrantRevokedKey]; revoked {
 			return deny("a revoked upgrade grant cannot be changed")
 		}
-		if revoked, present := newData[GrantRevokedKey]; present {
-			expected := maps.Clone(oldData)
-			if _, err := ParseGrant(expected); err != nil {
-				return deny("only a well-formed upgrade grant may be revoked")
-			}
-			expected[GrantRevokedKey] = "true"
-			if revoked != "true" || !maps.Equal(expected, newData) {
-				return deny("grant revocation may only add the terminal marker")
-			}
-			return allow()
+		if _, present := newData[GrantRevokedKey]; present {
+			return evaluateGrantRevocation(oldData, newData)
 		}
 		// Single-use: the grant must not already be claimed.
 		if oldClaim, ok := oldData[GrantClaimKey]; ok && oldClaim != "" {
@@ -97,6 +89,18 @@ func EvaluateGrantConfigMap(
 	default:
 		return deny(fmt.Sprintf("unsupported upgrade grant operation %q", op))
 	}
+}
+
+func evaluateGrantRevocation(oldData, newData map[string]string) Decision {
+	if _, err := ParseGrant(oldData); err != nil {
+		return deny("only a well-formed upgrade grant may be revoked")
+	}
+	expected := maps.Clone(oldData)
+	expected[GrantRevokedKey] = labelValueTrue
+	if !maps.Equal(expected, newData) {
+		return deny("grant revocation may only add the terminal marker")
+	}
+	return allow()
 }
 
 // sameExceptClaim reports whether oldData and newData are identical on every key
