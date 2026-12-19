@@ -222,13 +222,14 @@ func (h *GrantConfigMapAdmissionHandler) Handle(ctx context.Context, req admissi
 	}
 	// Only admit objects recognized as grants (label OR okx-grant-* name).
 	name := req.Name
-	var labels map[string]string
-	if newCM != nil {
-		labels = newCM.Labels
-	} else if oldCM != nil {
-		labels = oldCM.Labels
+	var oldLabels, newLabels map[string]string
+	if oldCM != nil {
+		oldLabels = oldCM.Labels
 	}
-	if !IsGrantObject(name, labels) {
+	if newCM != nil {
+		newLabels = newCM.Labels
+	}
+	if !IsGrantObject(name, oldLabels) && !IsGrantObject(name, newLabels) {
 		return admission.Allowed("not a grant object")
 	}
 	var op Operation
@@ -260,9 +261,28 @@ func (h *GrantConfigMapAdmissionHandler) Handle(ctx context.Context, req admissi
 		d = evaluateScaleOutConfigMap(op, actor, req.UserInfo.Username == h.scaleOutClaimUser, oldCM, newCM, time.Now())
 	} else {
 		d = GuardGrantConfigMap(op, actor, oldCM, newCM)
+		if d.Allowed && op == Create && !matchesGrantObjectName(name, newCM.Data[grantKeyGrantID]) {
+			return admission.Denied("upgrade grant name must be bound to the grant ID")
+		}
 	}
 	if !d.Allowed {
 		return admission.Denied(d.Reason)
 	}
-	return admission.Allowed("grant ConfigMap policy satisfied")
+	response := admission.Allowed("grant ConfigMap policy satisfied")
+	if op == Update && newCM != nil && newCM.Data[GrantRevokedKey] == "true" &&
+		!strings.HasPrefix(name, scaleOutGrantPrefix) {
+		response.AuditAnnotations = map[string]string{"upgrade-grant-revoked": string(oldCM.UID)}
+	}
+	return response
+}
+
+// The renderer binds a grant ID to a single undeletable object in its
+// namespace. Copying an old grant under a different name would defeat that
+// tombstone, so even the approver must keep the rendered name.
+func matchesGrantObjectName(name, id string) bool {
+	expected := strings.ToLower(GrantObjectNamePrefix + id)
+	if len(expected) > 253 {
+		expected = expected[:253]
+	}
+	return name == expected
 }

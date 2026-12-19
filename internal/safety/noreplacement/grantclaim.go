@@ -3,7 +3,14 @@
 
 package noreplacement
 
-import "fmt"
+import (
+	"fmt"
+	"maps"
+)
+
+// GrantRevokedKey is a terminal tombstone. ParseGrant deliberately treats it
+// as an unknown key, so a marked object cannot authorize any transition.
+const GrantRevokedKey = "revoked"
 
 // GrantActor is the authenticated role of the requester mutating the shared
 // grant CAS object. Identity is established from admission userInfo (and backed
@@ -13,7 +20,7 @@ type GrantActor string
 const (
 	// ActorApprover creates the immutable grant data block (never the claim).
 	ActorApprover GrantActor = "approver"
-	// ActorInitiator may add the claim slot exactly once (never grant data).
+	// ActorInitiator may add the claim slot or the terminal revocation marker.
 	ActorInitiator GrantActor = "initiator"
 	// ActorOther is any other identity; it may not mutate a grant at all.
 	ActorOther GrantActor = "other"
@@ -23,14 +30,13 @@ const (
 // semantics of the shared CAS grant object (M1 §1.2, §1.3):
 //
 //   - CREATE  (Approver):   immutable data block, NO claim key.
-//   - UPDATE  (Initiator):  the ONLY permitted delta is adding the claim key
-//     exactly once; every data key must be byte-identical.
+//   - UPDATE  (Initiator): add the claim exactly once, or irreversibly revoke.
+//     Each operation must preserve every other data key.
 //   - DELETE / data mutation / re-claim / wrong actor: denied, fail-closed.
 //
 // The apiserver's optimistic concurrency (resourceVersion CAS) guarantees that
-// of two concurrent claim UPDATEs exactly one is admitted; this policy denies
-// any UPDATE whose OLD object already carries a claim, closing the race from the
-// admission side as well. The guard writes nothing here — it only admits/denies.
+// of concurrent claim and revocation UPDATEs only one can persist against the
+// same object version. The guard writes nothing here.
 func EvaluateGrantConfigMap(
 	op Operation,
 	actor GrantActor,
@@ -55,6 +61,20 @@ func EvaluateGrantConfigMap(
 	case Update:
 		if actor != ActorInitiator {
 			return deny("only the upgrade initiator may update an upgrade grant")
+		}
+		if _, revoked := oldData[GrantRevokedKey]; revoked {
+			return deny("a revoked upgrade grant cannot be changed")
+		}
+		if revoked, present := newData[GrantRevokedKey]; present {
+			expected := maps.Clone(oldData)
+			if _, err := ParseGrant(expected); err != nil {
+				return deny("only a well-formed upgrade grant may be revoked")
+			}
+			expected[GrantRevokedKey] = "true"
+			if revoked != "true" || !maps.Equal(expected, newData) {
+				return deny("grant revocation may only add the terminal marker")
+			}
+			return allow()
 		}
 		// Single-use: the grant must not already be claimed.
 		if oldClaim, ok := oldData[GrantClaimKey]; ok && oldClaim != "" {
