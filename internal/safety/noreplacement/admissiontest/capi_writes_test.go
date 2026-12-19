@@ -4,6 +4,7 @@
 package admissiontest_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -60,6 +61,24 @@ func TestClusterAPIWrites(t *testing.T) {
 		ErrorIfCRDPathMissing: true,
 		WebhookInstallOptions: envtest.WebhookInstallOptions{Paths: []string{filepath.Join(root, "inplace", "base", "webhooks.yaml")}},
 	}
+	auditDirectory := t.TempDir()
+	policyFile := filepath.Join(auditDirectory, "policy.yaml")
+	auditFile := filepath.Join(auditDirectory, "audit.jsonl")
+	if writeErr := os.WriteFile(policyFile, []byte(`apiVersion: audit.k8s.io/v1
+kind: Policy
+rules:
+  - level: Metadata
+    verbs: ["patch"]
+    resources:
+      - group: ""
+        resources: ["configmaps"]
+`), 0600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	env.ControlPlane.GetAPIServer().Configure().
+		Set("audit-policy-file", policyFile).
+		Set("audit-log-path", auditFile).
+		Set("audit-log-mode", "blocking-strict")
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatal(err)
@@ -86,8 +105,8 @@ func TestClusterAPIWrites(t *testing.T) {
 	as := func(user string) client.Client {
 		u := rest.CopyConfig(cfg)
 		u.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters", "system:authenticated"}}
-		k, err := client.New(u, client.Options{Scheme: scheme})
-		must(err)
+		k, clientErr := client.New(u, client.Options{Scheme: scheme})
+		must(clientErr)
 		return k
 	}
 
@@ -122,8 +141,8 @@ func TestClusterAPIWrites(t *testing.T) {
 	}
 	cloned := map[string]any{"cluster.x-k8s.io/cloned-from-name": "ha1-cp"}
 	apply := func(u *unstructured.Unstructured, opts ...client.PatchOption) error {
-		data, err := json.Marshal(u.Object)
-		must(err)
+		data, marshalErr := json.Marshal(u.Object)
+		must(marshalErr)
 		return c.Patch(ctx, u, client.RawPatch(types.ApplyPatchType, data), append([]client.PatchOption{client.FieldOwner(kcpManager), client.ForceOwnership}, opts...)...)
 	}
 	must(apply(infra(cloned, nil)))
@@ -173,10 +192,10 @@ func TestClusterAPIWrites(t *testing.T) {
 			t.Errorf("%s: got %v, want an admission denial", what, err)
 		}
 	}
-	grant := func(fixture, targetUID string) {
+	grant := func(fixture, targetUID string) *corev1.ConfigMap {
 		t.Helper()
-		raw, err := os.ReadFile(filepath.Join("..", "testdata", fixture))
-		must(err)
+		raw, readErr := os.ReadFile(filepath.Join("..", "testdata", fixture))
+		must(readErr)
 		cm := &corev1.ConfigMap{}
 		must(json.Unmarshal(raw, cm))
 		cm.Namespace = ns
@@ -184,6 +203,7 @@ func TestClusterAPIWrites(t *testing.T) {
 		cm.Data["notAfter"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 		must(as(approver).Create(ctx, cm))
 		must(as(initiator).Patch(ctx, cm, client.RawPatch(types.MergePatchType, []byte(`{"data":{"claim":"c"}}`))))
+		return cm
 	}
 	marked := map[string]any{"cluster.x-k8s.io/cloned-from-name": "ha1-cp", inProgress: ""}
 	msPatch := func(key, value string) error {
@@ -203,7 +223,17 @@ func TestClusterAPIWrites(t *testing.T) {
 
 	// Under the grants: the mark, its retry, and the routing of the move.
 	grant("rendered-grant-kcp.json", string(k.GetUID()))
-	grant("rendered-grant-md.json", string(d.GetUID()))
+	mdGrant := grant("rendered-grant-md.json", string(d.GetUID()))
+	const siblingNamespace = "sibling"
+	must(c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: siblingNamespace}}))
+	sibling := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: mdGrant.Name, Namespace: siblingNamespace, Labels: mdGrant.Labels},
+		Data:       mdGrant.DeepCopy().Data,
+	}
+	sibling.Data["clusterUID"] = "sibling-cluster"
+	delete(sibling.Data, "claim")
+	must(as(approver).Create(ctx, sibling))
+	must(as(initiator).Patch(ctx, sibling, client.RawPatch(types.MergePatchType, []byte(`{"data":{"claim":"sibling-claim"}}`))))
 	allowed("the mark of the InfraMachine (KCP-IM)", apply(infra(marked, nil)))
 	allowed("the same apply again, when the trigger is retried", apply(infra(marked, nil)))
 	allowed("the dry-run apply of the marked InfraMachine", apply(infra(marked, nil), client.DryRunAll))
@@ -218,4 +248,67 @@ func TestClusterAPIWrites(t *testing.T) {
 	replacement.ObjectMeta = metav1.ObjectMeta{Name: "cp-new", Namespace: ns, Labels: machine.Labels, OwnerReferences: machine.OwnerReferences}
 	denied("Machine CREATE (fallback)", c.Create(ctx, replacement))
 	denied("ByoMachine DELETE", c.Delete(ctx, infra(nil, nil)))
+
+	revoke := client.RawPatch(types.MergePatchType, []byte(`{"data":{"revoked":"true"}}`))
+	denied("grant revocation by the approver", as(approver).Patch(ctx, mdGrant.DeepCopy(), revoke))
+	denied("grant revocation by an unrelated administrator", c.Patch(ctx, mdGrant.DeepCopy(), revoke))
+	denied("revocation plus a grant data change", as(initiator).Patch(ctx, mdGrant.DeepCopy(),
+		client.RawPatch(types.MergePatchType, []byte(`{"data":{"revoked":"true","claim":"other"}}`))))
+	denied("revocation plus a metadata change", as(initiator).Patch(ctx, mdGrant.DeepCopy(),
+		client.RawPatch(types.MergePatchType, []byte(`{"data":{"revoked":"true"},"metadata":{"annotations":{"changed":"true"}}}`))))
+	denied("revocation with a malformed marker", as(initiator).Patch(ctx, mdGrant.DeepCopy(),
+		client.RawPatch(types.MergePatchType, []byte(`{"data":{"revoked":"false"}}`))))
+	allowed("an in-window grant admits a move before revocation", msPatch(moveTo, `"ha1-md-0-other"`))
+	must(as(initiator).Patch(ctx, mdGrant, revoke))
+	if mdGrant.Data[noreplacement.GrantRevokedKey] != "true" || mdGrant.Data["claim"] != "c" {
+		t.Fatal("revocation did not preserve the claim and persist the tombstone")
+	}
+	denied("the revoked grant cannot authorize a further move before expiry", msPatch(moveTo, `"ha1-md-0-replay"`))
+	denied("the initiator cannot remove the tombstone", as(initiator).Patch(ctx, mdGrant.DeepCopy(),
+		client.RawPatch(types.MergePatchType, []byte(`{"data":{"revoked":null}}`))))
+	denied("the initiator cannot replay a claim", as(initiator).Patch(ctx, mdGrant.DeepCopy(),
+		client.RawPatch(types.MergePatchType, []byte(`{"data":{"claim":"replay"}}`))))
+	denied("the tombstone cannot be deleted", as(initiator).Delete(ctx, mdGrant.DeepCopy()))
+	copied := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: mdGrant.Name + "-replay", Namespace: ns}, Data: mdGrant.DeepCopy().Data}
+	delete(copied.Data, "claim")
+	delete(copied.Data, noreplacement.GrantRevokedKey)
+	denied("an approver cannot replay the grant under another name", as(approver).Create(ctx, copied))
+	siblingGrant, err := reader.GrantFor(ctx, siblingNamespace, "sibling-cluster", noreplacement.TargetMachineDeployment, string(d.GetUID()), "", time.Now())
+	must(err)
+	if siblingGrant == nil || !siblingGrant.Claimed {
+		t.Fatal("revocation leaked to the sibling grant")
+	}
+	audit, err := os.ReadFile(auditFile)
+	must(err)
+	assertGrantRevocationAudit(t, audit, ns, mdGrant)
+}
+
+func assertGrantRevocationAudit(t *testing.T, data []byte, namespace string, grant *corev1.ConfigMap) {
+	t.Helper()
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		var event struct {
+			Stage     string
+			Verb      string
+			ObjectRef struct {
+				Namespace string
+				Name      string
+			}
+			ImpersonatedUser struct{ Username string }
+			ResponseStatus   struct{ Code int }
+			Annotations      map[string]string
+		}
+		if err := json.Unmarshal(line, &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Stage != "ResponseComplete" || event.Verb != "patch" || event.ResponseStatus.Code != 200 ||
+			event.ObjectRef.Namespace != namespace || event.ObjectRef.Name != grant.Name || event.ImpersonatedUser.Username != initiator {
+			continue
+		}
+		for key, value := range event.Annotations {
+			if strings.HasSuffix(key, "/upgrade-grant-revoked") && value == string(grant.UID) {
+				return
+			}
+		}
+	}
+	t.Fatal("no successful API audit event binds the revocation to the initiator and exact grant UID")
 }

@@ -15,6 +15,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
@@ -222,13 +223,14 @@ func (h *GrantConfigMapAdmissionHandler) Handle(ctx context.Context, req admissi
 	}
 	// Only admit objects recognized as grants (label OR okx-grant-* name).
 	name := req.Name
-	var labels map[string]string
-	if newCM != nil {
-		labels = newCM.Labels
-	} else if oldCM != nil {
-		labels = oldCM.Labels
+	var oldLabels, newLabels map[string]string
+	if oldCM != nil {
+		oldLabels = oldCM.Labels
 	}
-	if !IsGrantObject(name, labels) {
+	if newCM != nil {
+		newLabels = newCM.Labels
+	}
+	if !IsGrantObject(name, oldLabels) && !IsGrantObject(name, newLabels) {
 		return admission.Allowed("not a grant object")
 	}
 	var op Operation
@@ -259,10 +261,38 @@ func (h *GrantConfigMapAdmissionHandler) Handle(ctx context.Context, req admissi
 		}
 		d = evaluateScaleOutConfigMap(op, actor, req.UserInfo.Username == h.scaleOutClaimUser, oldCM, newCM, time.Now())
 	} else {
-		d = GuardGrantConfigMap(op, actor, oldCM, newCM)
+		d = evaluateNamedUpgradeGrant(op, actor, name, oldCM, newCM)
 	}
+	return grantConfigMapResponse(d, op, name, oldCM, newCM)
+}
+
+func evaluateNamedUpgradeGrant(op Operation, actor GrantActor, name string, oldCM, newCM *corev1.ConfigMap) Decision {
+	d := GuardGrantConfigMap(op, actor, oldCM, newCM)
+	if d.Allowed && op == Create && !matchesGrantObjectName(name, newCM.Data[grantKeyGrantID]) {
+		return deny("upgrade grant name must be bound to the grant ID")
+	}
+	return d
+}
+
+func grantConfigMapResponse(d Decision, op Operation, name string, oldCM, newCM *corev1.ConfigMap) admission.Response {
 	if !d.Allowed {
 		return admission.Denied(d.Reason)
 	}
-	return admission.Allowed("grant ConfigMap policy satisfied")
+	response := admission.Allowed("grant ConfigMap policy satisfied")
+	if op == Update && newCM != nil && newCM.Data[GrantRevokedKey] == labelValueTrue &&
+		!strings.HasPrefix(name, scaleOutGrantPrefix) {
+		response.AuditAnnotations = map[string]string{"upgrade-grant-revoked": string(oldCM.UID)}
+	}
+	return response
+}
+
+// The renderer binds a grant ID to a single undeletable object in its
+// namespace. Copying an old grant under a different name would defeat that
+// tombstone, so even the approver must keep the rendered name.
+func matchesGrantObjectName(name, id string) bool {
+	expected := strings.ToLower(GrantObjectNamePrefix + id)
+	if len(expected) > validation.DNS1123SubdomainMaxLength {
+		expected = expected[:validation.DNS1123SubdomainMaxLength]
+	}
+	return name == expected
 }

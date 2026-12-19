@@ -5,6 +5,7 @@ package noreplacement
 
 import (
 	"context"
+	"reflect"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -196,6 +197,12 @@ func GuardGrantConfigMap(op Operation, actor GrantActor, oldCM, newCM *corev1.Co
 	}
 	if newCM != nil {
 		newLabels, newData = newCM.Labels, newCM.Data
+	}
+	if op == Update && oldCM != nil && newCM != nil && newData[GrantRevokedKey] == labelValueTrue &&
+		(!reflect.DeepEqual(oldLabels, newLabels) || !reflect.DeepEqual(oldCM.Annotations, newCM.Annotations) ||
+			!reflect.DeepEqual(oldCM.OwnerReferences, newCM.OwnerReferences) || !reflect.DeepEqual(oldCM.Finalizers, newCM.Finalizers) ||
+			!reflect.DeepEqual(oldCM.BinaryData, newCM.BinaryData) || !reflect.DeepEqual(oldCM.Immutable, newCM.Immutable)) {
+		return deny("grant revocation cannot modify metadata or other ConfigMap fields")
 	}
 	return EvaluateGrantConfigMapGuarded(op, actor, oldLabels, newLabels, oldData, newData)
 }
