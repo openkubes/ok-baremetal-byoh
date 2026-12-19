@@ -15,6 +15,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
@@ -281,8 +282,8 @@ func (h *GrantConfigMapAdmissionHandler) Handle(ctx context.Context, req admissi
 // tombstone, so even the approver must keep the rendered name.
 func matchesGrantObjectName(name, id string) bool {
 	expected := strings.ToLower(GrantObjectNamePrefix + id)
-	if len(expected) > 253 {
-		expected = expected[:253]
+	if len(expected) > validation.DNS1123SubdomainMaxLength {
+		expected = expected[:validation.DNS1123SubdomainMaxLength]
 	}
 	return name == expected
 }

@@ -64,7 +64,7 @@ func TestClusterAPIWrites(t *testing.T) {
 	auditDirectory := t.TempDir()
 	policyFile := filepath.Join(auditDirectory, "policy.yaml")
 	auditFile := filepath.Join(auditDirectory, "audit.jsonl")
-	if err := os.WriteFile(policyFile, []byte(`apiVersion: audit.k8s.io/v1
+	if writeErr := os.WriteFile(policyFile, []byte(`apiVersion: audit.k8s.io/v1
 kind: Policy
 rules:
   - level: Metadata
@@ -72,8 +72,8 @@ rules:
     resources:
       - group: ""
         resources: ["configmaps"]
-`), 0600); err != nil {
-		t.Fatal(err)
+`), 0600); writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	env.ControlPlane.GetAPIServer().Configure().
 		Set("audit-policy-file", policyFile).
