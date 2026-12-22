@@ -1,6 +1,14 @@
 # 09 – In-Place Upgrade
 
-The reference path is Kubernetes v1.36.6 to v1.37.2 under CAPI v1.14.4. It was executed in a five-host DEV/E2E lab on 24 November 2026. The current Guard security review is NO-GO for production. Do not infer support for arbitrary upgrade paths or CPU/OS combinations.
+## Protected CLI upgrade in v1.2.0
+
+Follow the [CLI quickstart](https://github.com/openkubes/ok-cluster/blob/d1484039e27f76c50884c070b75c36a9f11c861f/README.md#quickstart--bring-your-own-hosts-byoh) for `ok upgrade run` and `ok upgrade verify`. The qualified Kubernetes transition is v1.36.6 to v1.36.7 on a workload with three control planes, one worker and a preconfigured TCP API frontend. Review the bound plan. The runtime verifies identities and health, retains Guard enforcement and closes the temporary upgrade grants after successful verification.
+
+If the upgrade stops, retain the evidence and follow the release diagnostics. Review and remediate a failed Cilium Secret-access check through the [original Cilium ownership model](https://github.com/openkubes/ok-lab/blob/291b9998d3f037bb148a3497f9c37a048c145316/docs/cilium-upgrade.md#remediate-an-existing-installation-that-fails-the-secret-access-check) before retrying.
+
+## Historical native lab procedure
+
+The sections below describe the v1.36.6 to v1.37.2 transition under CAPI v1.14.4, exercised in a five-host lab on 24 November 2026. The artifacts and pending checks in that lab are specific to its run.
 
 ![Controlled upgrade sequence](images/upgrade.svg)
 
