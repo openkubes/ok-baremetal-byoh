@@ -32,12 +32,6 @@ On 24 November 2026, the OpenKubes E2E lab successfully upgraded a five-node Kub
 
 ## Intended audience and scope
 
-This guide is for platform engineers, Kubernetes administrators, site reliability engineers, and developers who want to operate OpenKubes BYOH directly through **native Cluster API resources, Kubernetes manifests, `clusterctl`, and `kubectl`**. The OpenKubes CLI is not required.
-
-The following chapters cover management-cluster preparation, host registration and permissions, workload-cluster provisioning, networking, operations, in-place upgrades, safety and recovery, and host lifecycle management. They distinguish tested behavior, implementation details, operational constraints, and planned capabilities.
-
-## Project maturity
-
-OpenKubes BYOH remains an **Alpha-stage project**. Compatibility, security boundaries, supported configurations, and production suitability must be assessed for each deployment. The successful in-place upgrade E2E is a concrete milestone within this broader maturity context.
+Operators should start with the [signed installer and CLI](https://github.com/openkubes/ok-cluster/releases/tag/v1.2.0). The remaining chapters are a reference for platform engineers integrating or inspecting the native Cluster API resources. They cover management, host enrollment, workload provisioning, networking, upgrades, recovery and host reuse. The native examples and lab results apply to the artifacts and topologies described in each chapter. See [Validation & Limitations](12-validation-limitations.md) for the scope of v1.2.0.
 
 For implementation details and operational constraints, see [Getting Started](../getting_started.md), [Host Registration and Permissions](../host_registration.md), [Host Lifecycle](../host_lifecycle.md), and the [In-Place Upgrade Runbook](../inplace-upgrade.md).

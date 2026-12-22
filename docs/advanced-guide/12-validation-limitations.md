@@ -1,19 +1,15 @@
 # 12 – Validation & Limitations
 
-## Evidence hierarchy
+## v1.2.0 release boundaries
 
-Distinguish implementation, unit/envtest coverage, container-based installer CI, isolated real-host E2E and production readiness. A PASS at one level does not imply PASS at another.
+- Use the signed installer and release locks. See the [installation guide](https://github.com/openkubes/ok-cluster/blob/v1.2.0/docs/byoh-installation.md) for supported operator platforms and host prerequisites. The [CLI quickstart](https://github.com/openkubes/ok-cluster/blob/d1484039e27f76c50884c070b75c36a9f11c861f/README.md#quickstart--bring-your-own-hosts-byoh) documents Ubuntu 24.04 amd64 hosts on a private IPv4 network and independently verified SSH host fingerprints.
+- Keep infrastructure provisioning with the infrastructure owner. Use separate management and workload roles, review protected lifecycle plans and keep exported credentials private.
+- Kubernetes API audit records are local from first boot. Configure and verify the pinned off-host collector when an independent audit copy is required. Use the documented CLI recovery for supported interrupted installs or teardowns.
+- The [v1.2.0 release evidence](https://github.com/openkubes/ok-cluster/releases/tag/v1.2.0) covers a protected v1.36.6 to v1.36.7 upgrade with three control planes and one worker. Fresh unattended multicluster deployment through the public CLI remains unqualified. Protected scale-out remains disabled. General snapshot restore, rollback, disaster recovery and Protected Cluster Move are outside the release scope.
 
-| Capability | Evidence / maturity |
-|---|---|
-| Ubuntu 24.04 / 26.04, amd64 / arm64 | Documented default installer support and container CI |
-| Kubernetes v1.36.6, v1.37.2 (container CI); v1.35 line in version-skew unit tests | Documented installer and CI tests |
-| CAPI-driven in-place upgrade | One successful five-host real-host E2E |
-| Manual host approvals and forward recovery | Exercised in that run |
-| Automated HOTL host release | Pending validation |
-| Controlled host reuse and decommission | Pending full E2E |
-| Management pivot and disaster recovery | Pending dedicated E2E |
-| Guard production security | NO-GO; hardening incomplete |
+## Historical native integration evidence
+
+For the original test scope and findings, see the [archived native guide](https://github.com/openkubes/ok-baremetal-byoh/tree/562f7e4cbaee6cdf935a17107e9bfce75b9d8d46/docs/advanced-guide).
 
 ## Reference E2E: 24 November 2026
 
@@ -21,16 +17,8 @@ CAPI v1.14.4; three stacked-etcd control planes and two workers; Ubuntu 24.04.5;
 
 The published protocol records component revisions and hashes, including changes made during recovery. It distinguishes scripts actually used from later fixes. Independently rebuilt artifacts were bit-identical in the lab, but were not signed. PR #40 agent was merged after the run and is not part of the validated historical artifact set.
 
-## Known security and operational limits
+## Native integration limits
 
-Current host registration documentation identifies broad Secret reads, unbound bootstrap tokens, hostname collisions, renewal constraints and lack of individual client certificate revocation. Guard limitations include privileged administrative bypass, protection namespace writer risks, trusted initiators, and non-atomic host serialization. Production deployment requires security hardening and independent review. No universal hypervisor, mixed architecture, air-gap or workload compatibility certification is implied.
-
-## Next validation gates
-
-Run complete applicable lab suites (`tests/run.sh` in the lab context, confirm path and scope), validate stable Cilium compatibility and pin artifacts, automate executed-script evidence, verify agent #40, exercise controlled decommission and host reuse with independent backups, then HOTL and management pivot/DR. Record failed tests and deviations rather than silently converting them into PASS.
-
-## Documentation review gate
-
-Claude should verify all CLI flags, manifests, provider packaging and template variables against pinned code; resolve placeholders; validate provider neutrality and SVG links; review security assertions and check execution examples in an isolated environment. No Codex review is required. Do not merge or publish before explicit approval.
+Review enrollment permissions, credential lifetime and Guard trust before adopting the native examples. Namespace-scoped allocation alone does not provide tenant isolation. The historical examples do not grant approval to bypass host or admission checks or to run destructive recovery.
 
 References: [README](../../README.md), [E2E protocol](../scaleway-kubeadm-e2e/inplace-upgrade-testprotocol.md), [Host registration](../host_registration.md). <!-- provider-neutrality: allow (link to the labeled Scaleway E2E evidence protocol) -->
