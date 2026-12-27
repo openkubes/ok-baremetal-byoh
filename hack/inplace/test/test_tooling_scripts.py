@@ -6,6 +6,7 @@
 Each check pins a defect found in the ha1 run of 2026-11-24, where the script reported a failure that was its own."""
 import os
 import re
+import subprocess
 import unittest
 
 HERE = os.path.dirname(__file__)
@@ -54,6 +55,39 @@ class NegativeTests(unittest.TestCase):
             if re.search(r"\bk (-n \S+ )?(delete|patch|scale|create|label|annotate|apply)\b", line):
                 self.fail("a request outside dry(): " + line.strip())
         self.assertIn('dry() { k --dry-run=server "$@" 2>&1; }', self.script)
+
+
+class PreflightProtection(unittest.TestCase):
+    """OKX_PROTECTION=none checks a workload without Guard protection: its namespace must be unlabelled. The
+    default still requires the protected namespace."""
+
+    def setUp(self):
+        self.script = code("preflight.sh")
+
+    def run_preflight(self, value):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("MGMT_", "OKX_"))}
+        env.update(OKX_PROTECTION=value, NS="", CLUSTER="")
+        return subprocess.run(["bash", os.path.join(HERE, "..", "preflight.sh"), "v1.0.0"], env=env,
+                              capture_output=True, text=True, timeout=30)
+
+    def test_marker_announces_the_input(self):
+        with open(os.path.join(HERE, "..", "preflight.sh")) as f:
+            self.assertIn("# OKX_PROTECTION: v1\n", f.read())
+
+    def test_default_requires_the_protected_namespace(self):
+        self.assertIn('check "namespace protected" "$(is "$label" true)"', self.script)
+        self.assertIn('if [ "${OKX_PROTECTION:-}" = none ]; then\n\tcheck "namespace unprotected (none)" '
+                      '"$(is "$label" "")"', self.script)
+
+    def test_an_unknown_value_is_refused_before_any_cluster_read(self):
+        result = self.run_preflight("off")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("refused: OKX_PROTECTION must be empty or none", result.stderr)
+
+    def test_none_is_accepted_as_input(self):
+        result = self.run_preflight("none")
+        self.assertNotIn("OKX_PROTECTION", result.stderr)
+        self.assertIn("set MGMT_KUBECONFIG", result.stderr)   # lib.sh: the identity inputs come next
 
 
 if __name__ == "__main__":

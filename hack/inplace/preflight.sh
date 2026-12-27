@@ -6,9 +6,12 @@
 # 2 workers). Usage: preflight.sh TARGET_VERSION [EXPECTED_CONTROL_PLANES EXPECTED_WORKERS]
 # Exit 0 READY, 2 BLOCKED (every failed check is listed), 1 error.
 # OKX_DIRECT_CONTROL_PLANES: v1
+# OKX_PROTECTION: v1
 # Optional: GW_SSH="ssh -o UserKnownHostsFile=... -o StrictHostKeyChecking=yes root@GW" adds the HAProxy check;
 # OKX_DIRECT_CONTROL_PLANES instead verifies the workload listener and each approved control-plane API directly.
 # OKX_CILIUM_PRERELEASE=<version> approves a pinned Cilium pre-release of cilium-compat.json for this run.
+# OKX_PROTECTION=none checks a workload without Guard protection: its namespace must be unlabelled.
+case "${OKX_PROTECTION:-}" in "" | none) ;; *) echo "refused: OKX_PROTECTION must be empty or none" >&2; exit 1 ;; esac
 . "$(dirname "$0")/lib.sh"
 
 TARGET=${1:?usage: preflight.sh TARGET_VERSION [CONTROL_PLANES WORKERS]}
@@ -69,7 +72,11 @@ hooks=$(k get validatingwebhookconfiguration okx-no-replacement-guard -o jsonpat
 nfail=$(wc -w <<<"$hooks" | tr -d ' ')
 check "guard webhooks (6, Fail)" "$(is "$nfail/$(tr ' ' '\n' <<<"$hooks" | grep -c '^Fail$' || true)" 6/6)" "$hooks"
 label=$(k get ns "$NS" -o jsonpath='{.metadata.labels.safety\.openkubes\.org/in-place-only}')
-check "namespace protected" "$(is "$label" true)" "${label:-unlabelled}"
+if [ "${OKX_PROTECTION:-}" = none ]; then
+	check "namespace unprotected (none)" "$(is "$label" "")" "${label:-unlabelled}"
+else
+	check "namespace protected" "$(is "$label" true)" "${label:-unlabelled}"
+fi
 
 nodes=$(w get nodes -o jsonpath='{range .items[*]}{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}/{.status.nodeInfo.kubeletVersion} {end}')
 nready=$(tr ' ' '\n' <<<"$nodes" | grep -c "=True/$FROM\$" || true)
