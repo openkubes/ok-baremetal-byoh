@@ -39,7 +39,7 @@ const (
 func run() error {
 	packageLock := flag.String("package-lock", "/etc/openkubes/inplace/packages.json", "the pinned packages of the target versions")
 	upgradeTimeout := flag.Duration("upgrade-timeout", extension.DefaultUpgradeTimeout, "the time after which a running upgrade fails")
-	simulate := flag.Bool("simulate-docker-machines", false, "CAPD lab only: update DockerMachines by waiting, without host work")
+	simulate := flag.Bool("simulate-docker-machines", false, "CAPD lab only: update DockerMachines and DevMachines by waiting, without host work")
 	flag.Parse()
 
 	// controller-runtime suppresses all log output until a logger is installed.
@@ -62,7 +62,7 @@ func run() error {
 	}
 
 	// An empty --package-lock pins nothing: every ByoMachine update is
-	// declined (the CAPD lab simulates DockerMachines only).
+	// declined (the CAPD lab simulates DockerMachines and DevMachines only).
 	packages := inplace.PackageLock{}
 	if *packageLock != "" {
 		data, readErr := os.ReadFile(*packageLock)

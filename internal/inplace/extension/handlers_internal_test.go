@@ -440,6 +440,16 @@ func TestInfrastructureKinds(t *testing.T) {
 	w.now = w.now.Add(time.Minute)
 	expect(t, call(), stateDone, "simulated in-place update complete")
 
+	// Cluster API v1.15 CAPD creates DevMachines; the simulation covers them the same way.
+	m.Spec.InfrastructureRef.Kind = "DevMachine"
+	m.Spec.Version = "v1.36.5"
+	expect(t, call(), stateWaiting, "simulated")
+	w.now = w.now.Add(time.Minute)
+	expect(t, call(), stateDone, "simulated in-place update complete")
+	w.h.SimulateDockerMachines = false
+	expect(t, call(), stateFailed, "does not update DevMachine Machines")
+	w.h.SimulateDockerMachines = true
+
 	// The simulation never applies to a ByoMachine without Node access.
 	w.h.Nodes = nil
 	expect(t, w.update("cp-1"), stateFailed, "does not update ByoMachine Machines")
@@ -462,6 +472,8 @@ func TestCanUpdateMachineSet(t *testing.T) {
 		{"an unsupported infrastructure", "AWSMachineTemplate", toV, true, false},
 		{"DockerMachines without the simulation", "DockerMachineTemplate", toV, false, false},
 		{"simulated DockerMachines", "DockerMachineTemplate", toV, true, true},
+		{"DevMachines without the simulation", "DevMachineTemplate", toV, false, false},
+		{"simulated DevMachines", "DevMachineTemplate", toV, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -509,6 +521,8 @@ func TestCanUpdateMachine(t *testing.T) {
 		{"an unsupported infrastructure", "AWSMachine", toV, true, false},
 		{"a DockerMachine without the simulation", "DockerMachine", toV, false, false},
 		{"a simulated DockerMachine", "DockerMachine", toV, true, true},
+		{"a DevMachine without the simulation", "DevMachine", toV, false, false},
+		{"a simulated DevMachine", "DevMachine", toV, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)

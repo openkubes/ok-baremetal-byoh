@@ -134,7 +134,7 @@ stop_cp_observer() { # $1 pid $2 outfile ; sentinel ONLY if the observer was sti
 
 snapshot() { # $1 = label ; captures CAPI objects + workload Node versions + recent events
   local label="${1:?label}" ns="${2:-default}"
-  k get machine,dockermachine,kubeadmcontrolplane,machinedeployment,machineset \
+  k get machine,devmachine,kubeadmcontrolplane,machinedeployment,machineset \
     -n "$ns" -o json > "$STATE_DIR/snap-$label.json"
   k get events -n "$ns" --sort-by=.lastTimestamp -o json > "$STATE_DIR/events-$label.json" 2>/dev/null || true
   # Workload Node versions (capability-boundary evidence) via an isolated workload kubeconfig.

@@ -62,7 +62,7 @@ capture_uids() { # $1 label $2 workload-name $3 ns
     | jq -c '[.items[]|{name:.metadata.name,uid:.metadata.uid,version:.spec.version,
              kubeletVersion:.status.nodeInfo.kubeletVersion,
              infraKind:.spec.infrastructureRef.kind,infraName:.spec.infrastructureRef.name}]' 2>/dev/null || echo '[]')"
-  infra="$(k get dockermachines -n "$ns" -o json 2>/dev/null \
+  infra="$(k get devmachines -n "$ns" -o json 2>/dev/null \
     | jq -c '[.items[]|{name:.metadata.name,uid:.metadata.uid}]' 2>/dev/null || echo '[]')"
   # Fail closed: an unreachable workload API yields nodes=null (never '[]'), so the
   # Node UID comparison cannot pass vacuously.
