@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Render the pinned upstream CAPI v1.14.4 CAPD smoke template."""
+"""Render the pinned upstream CAPI v1.15.1 CAPD smoke template."""
 
 from pathlib import Path
 import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "templates" / "upstream-v1.14.4"
+SOURCE = ROOT / "templates" / "upstream-v1.15.1"
 VERSIONS = ROOT / "versions.env"
 OUTPUT = Path("/tmp/ok-capd-smoke.yaml")
 

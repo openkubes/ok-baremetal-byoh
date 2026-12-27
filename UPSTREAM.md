@@ -17,7 +17,7 @@ minimal, and contributes fixes back where possible.
 
 ```
 vmware-tanzu/cluster-api-provider-bringyourownhost   (original project, Apache-2.0; no longer maintained — issue #894)
-        └── superbrothers/cluster-api-provider-bringyourownhost   (maintained fork; CAPI v1.14)
+        └── superbrothers/cluster-api-provider-bringyourownhost   (maintained fork; CAPI v1.15)
                 └── openkubes/ok-baremetal-byoh   (this repository)
 ```
 

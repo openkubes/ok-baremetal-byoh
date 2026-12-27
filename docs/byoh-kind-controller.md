@@ -1,7 +1,7 @@
 # Reproducible BYOH controller on local kind
 
 This workflow is for disposable, local development only. It automates the
-already-verified sequence: kind v1.36.4, CAPI v1.14.4, local BYOH controller
+sequence verified with CAPI v1.14.4 (CAPI v1.15.1 pending local qualification): kind v1.36.4, CAPI v1.15.1, local BYOH controller
 build, direct kind image load, safe manifest rendering, deployment and checks.
 
 ## One command

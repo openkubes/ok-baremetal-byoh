@@ -11,7 +11,7 @@ workflow, not a second CAPI lifecycle implementation.
 | --- | --- |
 | Kind cluster | `ok-byoh-dev` (default), or `ok-byoh-make-test` for fresh validation |
 | Kubernetes node image | `kindest/node:v1.36.4` |
-| CAPI Core, kubeadm Bootstrap and Control Plane | `v1.14.4` |
+| CAPI Core, kubeadm Bootstrap and Control Plane | `v1.15.1` |
 | Private kubeconfig | `~/.config/ok/byoh-dev/kubeconfig` or `~/.config/ok/byoh-make-test/kubeconfig` |
 | Kind context | `kind-ok-byoh-dev` or `kind-ok-byoh-make-test` |
 | BYOH infrastructure provider | **Not installed** |

@@ -19,7 +19,7 @@ import (
 // thin CAPI-typed EXTRACTOR that converts live objects into the pure *Change
 // structs classified by the tested logic in transition.go / byomachine.go.
 
-// Machine/InfraMachine in-place annotation keys (verified: cluster-api v1.14.3).
+// Machine/InfraMachine in-place annotation keys (verified: cluster-api v1.15.1).
 const (
 	updateInProgressAnnotation = "in-place-updates.internal.cluster.x-k8s.io/update-in-progress"
 	pendingAckMoveAnnotation   = "in-place-updates.internal.cluster.x-k8s.io/pending-acknowledge-move"

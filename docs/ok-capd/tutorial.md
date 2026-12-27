@@ -181,7 +181,7 @@ they serve different purposes and must not be confused.
 | `make ok-capd` | `dev/ok-capd/scripts/up.sh` | Checks local tools and Docker, creates the dedicated Kind management cluster if absent, writes its private kubeconfig, initializes CAPI core + Kubeadm + CAPD with `clusterctl init`, then verifies the provider inventory and status. Existing verified clusters are preserved. |
 | `make ok-capd-status` | `dev/ok-capd/scripts/status.sh` | Read-only inspection of the dedicated Kind node, CAPI Provider objects, controller Deployments and CAPI workload Clusters. |
 | `make ok-capd-test` | `dev/ok-capd/scripts/test.sh` | Rechecks prerequisites and provider versions, waits for the seven CAPI/cert-manager Deployments, and verifies that the Docker socket is mounted in the Kind node and CAPD controller. It does not create a workload cluster. |
-| `make ok-capd-workload-render` | `dev/ok-capd/scripts/workload-render.sh` | Renders the pinned upstream CAPI v1.14.4 CAPD template into `/tmp/ok-capd-smoke.yaml`. No Kubernetes resources are written. |
+| `make ok-capd-workload-render` | `dev/ok-capd/scripts/workload-render.sh` | Renders the pinned upstream CAPI v1.15.1 CAPD template into `/tmp/ok-capd-smoke.yaml`. No Kubernetes resources are written. |
 | `make ok-capd-workload-up` | `dev/ok-capd/scripts/workload-up.sh` | Verifies the management cluster, renders the template, runs server-side dry-run, applies CAPI resources, waits for CAPI readiness, extracts the workload kubeconfig Secret and waits for workload Nodes to become Ready. |
 | `make ok-capd-workload-status` | `dev/ok-capd/scripts/workload-status.sh` | Read-only view of the CAPI Cluster, KCP, MachineDeployment, Machines, CAPD DevCluster/DevMachines, workload Nodes and matching Docker containers. |
 | `make ok-capd-workload-diagnose` | `dev/ok-capd/scripts/workload-diagnose.sh` | Collects read-only failure diagnostics: CAPI conditions, KCP/Machines, CAPD infrastructure, ClusterResourceSet bindings, CNI ConfigMap, Docker containers, CAPD controller logs and recent Kubernetes events. Saves a private report under `~/.local/state/ok/capd/diagnostics/`. |
@@ -211,7 +211,7 @@ By default, `BYOH_KIND_NAME=ok-byoh-dev`. The target calls
 1. Verifies the Docker daemon and the exact allow-listed Kind target.
 2. Creates the dedicated `ok-byoh-dev` Kind cluster if it does not exist.
 3. Initializes CAPI core, Kubeadm Bootstrap and Kubeadm Control Plane
-   v1.14.4 if the provider inventory is absent.
+   v1.15.1 if the provider inventory is absent.
 4. Builds the OpenKubes BYOH controller image locally, tagged with the Git
    revision.
 5. Loads that image into the selected Kind cluster.
@@ -322,10 +322,10 @@ been deployed.
 The initial local management cluster contains:
 
 - Kind / Kubernetes node image: `kindest/node:v1.36.4`
-- CAPI core: `v1.14.4`
-- Kubeadm Bootstrap provider: `v1.14.4`
-- Kubeadm Control Plane provider: `v1.14.4`
-- CAPD: `v1.14.4`
+- CAPI core: `v1.15.1`
+- Kubeadm Bootstrap provider: `v1.15.1`
+- Kubeadm Control Plane provider: `v1.15.1`
+- CAPD: `v1.15.1`
 - cert-manager: `v1.21.3`
 
 The version contract is kept in
@@ -349,7 +349,7 @@ Install and make the following tools available on `PATH`:
 - Docker CLI and a running Docker daemon that runs Linux containers
 - kind
 - kubectl
-- clusterctl `v1.14.4`
+- clusterctl `v1.15.1`
 - jq
 - curl (workload API endpoint probe)
 - Python 3 (used by the pinned template renderer and kubeconfig decoding)
@@ -436,7 +436,7 @@ On first run this command:
    `~/.config/ok/capd/kubeconfig` (directory mode `0700`, file mode
    `0600`).
 4. Runs `clusterctl init` for CAPI core, Kubeadm Bootstrap, Kubeadm Control
-   Plane and CAPD, all pinned to `v1.14.4`.
+   Plane and CAPD, all pinned to `v1.15.1`.
 5. Installs cert-manager `v1.21.3` through the pinned clusterctl
    configuration.
 6. Verifies the provider inventory and reports management-cluster status.
@@ -463,7 +463,7 @@ deployments and any CAPI workload Clusters.
 
 The smoke test verifies:
 
-- the four expected CAPI providers are registered at `v1.14.4`;
+- the four expected CAPI providers are registered at `v1.15.1`;
 - CAPI core, both Kubeadm providers, CAPD and all three cert-manager
   deployments roll out successfully;
 - the Docker socket is present in the Kind node and mounted by the CAPD
@@ -479,14 +479,14 @@ and network sections below.
 ## 6. Render and validate the first CAPD workload manifest
 
 The CAPD provider's component installation and its workload-cluster template
-are separate artifacts. In CAPI `v1.14.4`, the Docker provider is installed
+are separate artifacts. In CAPI `v1.15.1`, the Docker provider is installed
 from `infrastructure-components-development.yaml`; the default
 `clusterctl generate cluster` lookup for a release asset named
 `cluster-template.yaml` does not succeed for this provider/version.
 
 For this local workflow, the repository therefore pins the relevant upstream
-CAPI `v1.14.4` E2E template sources under
-[`dev/ok-capd/templates/upstream-v1.14.4/`](../../dev/ok-capd/templates/upstream-v1.14.4/).
+CAPI `v1.15.1` E2E template sources under
+[`dev/ok-capd/templates/upstream-v1.15.1/`](../../dev/ok-capd/templates/upstream-v1.15.1/).
 The renderer combines the upstream cluster, worker and ClusterResourceSet
 resources, substitutes the local values and embeds the pinned kindnet CNI
 manifest.
@@ -661,7 +661,7 @@ The observed container entrypoint was:
 haproxy -W -db -f /usr/local/etc/haproxy/haproxy.cfg
 ```
 
-The CAPD v1.14.4 source pins the default image repository, tag and
+The CAPD v1.15.1 source pins the default image repository, tag and
 configuration path. It starts HAProxy with this configuration file and
 publishes the control-plane API port plus the HAProxy statistics port.
 
@@ -751,12 +751,12 @@ workload-cluster networking functions:
 - An Ingress controller or Gateway: north-south application traffic, if
   installed separately.
 
-Upstream implementation for the pinned CAPI v1.14.4 release:
+Upstream implementation for the pinned CAPI v1.15.1 release:
 
-- [CAPD Docker manager: container entrypoint and published ports](https://github.com/kubernetes-sigs/cluster-api/blob/v1.14.4/test/infrastructure/docker/internal/docker/manager.go)
-- [CAPD load-balancer lifecycle and backend updates](https://github.com/kubernetes-sigs/cluster-api/blob/v1.14.4/test/infrastructure/docker/internal/docker/loadbalancer.go)
-- [Default HAProxy configuration template](https://github.com/kubernetes-sigs/cluster-api/blob/v1.14.4/test/infrastructure/docker/internal/loadbalancer/config.go)
-- [Default image and configuration path](https://github.com/kubernetes-sigs/cluster-api/blob/v1.14.4/test/infrastructure/docker/internal/loadbalancer/const.go)
+- [CAPD Docker manager: container entrypoint and published ports](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.1/test/infrastructure/docker/internal/docker/manager.go)
+- [CAPD load-balancer lifecycle and backend updates](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.1/test/infrastructure/docker/internal/docker/loadbalancer.go)
+- [Default HAProxy configuration template](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.1/test/infrastructure/docker/internal/loadbalancer/config.go)
+- [Default image and configuration path](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.1/test/infrastructure/docker/internal/loadbalancer/const.go)
 
 ### CNI, kindnet and the workload Pod network
 
@@ -966,7 +966,7 @@ kubectl context.
 
 ### clusterctl cannot find the CAPD cluster template
 
-The CAPI v1.14.4 Docker provider component artifact does not provide the
+The CAPI v1.15.1 Docker provider component artifact does not provide the
 expected release `cluster-template.yaml`. Use the repository's pinned
 upstream E2E template renderer instead of assuming that
 `clusterctl generate cluster` can fetch a default CAPD template.
