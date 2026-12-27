@@ -78,5 +78,8 @@ Override the cluster name with `GUARDED_CLUSTER=<name>` (must be new).
 ./teardown-guarded.sh
 ```
 Deletes ONLY the kind cluster whose spike ownership marker == this run's RUN_ID.
+It first decommissions the workload this run created (empties the Guard registry, rolls the Guard,
+removes the namespace label), deletes it so CAPD removes its containers, and only then deletes the
+management cluster. If the workload is not gone within 900 s it stops and keeps the management cluster.
 Afterwards you may remove the whole dedicated profile if you wish (your call, optional):
 `colima delete --profile okx-guarded`. Existing profiles/clusters are never affected.
