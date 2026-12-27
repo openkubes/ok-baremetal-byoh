@@ -135,6 +135,10 @@ func (h *ExtensionHandlers) canUpdateVersion(infraKind, from, to string) error {
 // Declining leaves the remaining diff to CAPI, which then falls back to a
 // rollout: on a protected cluster the No-Replacement guard denies the
 // resulting Machine deletion and the rollout stops visibly.
+//
+// The answer always states that the update affects availability. For the only
+// control-plane Machine of a cluster it also allows only the in-place update
+// when the extension takes over the change.
 func (h *ExtensionHandlers) DoCanUpdateMachine(ctx context.Context, req *runtimehooksv1.CanUpdateMachineRequest, resp *runtimehooksv1.CanUpdateMachineResponse) {
 	modified := req.Current.Machine.DeepCopy()
 	cur := inplace.SpecView{Version: modified.Spec.Version}
@@ -145,6 +149,25 @@ func (h *ExtensionHandlers) DoCanUpdateMachine(ctx context.Context, req *runtime
 	}
 	accepted, _ := inplace.AcceptInPlace(cur, des)
 	modified.Spec.Version = accepted.Version
+
+	// Availability is stated truthfully: a BYOH update drains the Node, restarts kubelet and, on a control plane,
+	// restarts the static pods (kube-apiserver, etcd), so the Machine is unavailable while it updates.
+	resp.AffectsAvailability = new(true)
+	// Only if this extension takes over the change: the only control-plane Machine of a cluster must not be replaced
+	// instead (no spare host; replacing it is not an alternative to its in-place update). Cluster API then updates it
+	// in place or blocks the rollout visibly, but never scales up a replacement (allowedOperations).
+	if accepted.Version != cur.Version {
+		single, err := h.singletonControlPlane(ctx, &req.Current.Machine)
+		if err != nil {
+			resp.Status = runtimehooksv1.ResponseStatusFailure
+			resp.Message = pkgerrors.Wrap(err, "list the control-plane Machines").Error()
+			return
+		}
+		if single {
+			resp.AllowedOperations = &[]runtimehooksv1.MachineUpdateOperation{runtimehooksv1.MachineUpdateOperationUpdateInPlace}
+			ctrl.LoggerFrom(ctx).Info("Only in-place for the singleton control plane", "Machine", req.Current.Machine.Name)
+		}
+	}
 
 	marshaledCurrent, err := json.Marshal(req.Current.Machine)
 	if err != nil {
@@ -164,6 +187,21 @@ func (h *ExtensionHandlers) DoCanUpdateMachine(ctx context.Context, req *runtime
 	resp.InfrastructureMachinePatch = emptyJSONPatch()
 	resp.BootstrapConfigPatch = emptyJSONPatch()
 	resp.Status = runtimehooksv1.ResponseStatusSuccess
+}
+
+// singletonControlPlane reports whether the Machine is the only control-plane Machine of its cluster. Cluster API calls
+// CanUpdateMachine only during a rollout and never while it scales a control plane up below its replicas, so a single
+// control-plane Machine means a KubeadmControlPlane with one replica.
+func (h *ExtensionHandlers) singletonControlPlane(ctx context.Context, m *clusterv1.Machine) (bool, error) {
+	if _, ok := m.Labels[clusterv1.MachineControlPlaneLabel]; !ok || h.Client == nil {
+		return false, nil
+	}
+	machines := &clusterv1.MachineList{}
+	if err := h.Client.List(ctx, machines, client.InNamespace(m.Namespace),
+		client.MatchingLabels{clusterv1.ClusterNameLabel: m.Spec.ClusterName}, client.HasLabels{clusterv1.MachineControlPlaneLabel}); err != nil {
+		return false, err
+	}
+	return len(machines.Items) == 1, nil
 }
 
 // machineKindOfTemplate is the kind of the infrastructure Machines that a MachineSet creates. Its template refers
