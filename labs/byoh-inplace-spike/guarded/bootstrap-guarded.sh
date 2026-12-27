@@ -110,8 +110,11 @@ k -n capi-system get deploy capi-controller-manager -o yaml | grep -q "RuntimeSD
 
 # --- Build + load MY images from the repo (Dockerfiles use golang:1.26 builder) ---
 log "building $GUARD_IMAGE and $OKX_EXT_IMAGE from $REPO_ROOT"
-( cd "$REPO_ROOT" && docker build -t "$GUARD_IMAGE"   -f cmd/no-replacement-guard/Dockerfile . ) || die "guard image build failed"
-( cd "$REPO_ROOT" && docker build -t "$OKX_EXT_IMAGE" -f cmd/inplace-extension/Dockerfile   . ) || die "extension image build failed"
+# The Dockerfiles take the Go toolchain as a build argument, as in the Makefile.
+GO_VERSION="$(sed -n 's/^toolchain go//p' "$REPO_ROOT/go.mod")"
+[ -n "$GO_VERSION" ] || die "no toolchain line in go.mod"
+( cd "$REPO_ROOT" && docker build --build-arg GO_VERSION="$GO_VERSION" -t "$GUARD_IMAGE"   -f cmd/no-replacement-guard/Dockerfile . ) || die "guard image build failed"
+( cd "$REPO_ROOT" && docker build --build-arg GO_VERSION="$GO_VERSION" -t "$OKX_EXT_IMAGE" -f cmd/inplace-extension/Dockerfile   . ) || die "extension image build failed"
 kind load docker-image "$GUARD_IMAGE"   --name "$MGMT_CLUSTER" || die "kind load guard failed"
 kind load docker-image "$OKX_EXT_IMAGE" --name "$MGMT_CLUSTER" || die "kind load extension failed"
 
