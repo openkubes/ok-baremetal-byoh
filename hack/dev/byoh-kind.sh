@@ -12,7 +12,7 @@ case "$NAME" in
 esac
 IMAGE=kindest/node:v1.36.4
 K8S=v1.36.4
-CAPI=v1.14.4
+CAPI=v1.15.1
 KUBECONFIG_FILE="${HOME}/.config/ok/${CONFIG_SUBDIR}/kubeconfig"
 CTX="kind-${NAME}"
 

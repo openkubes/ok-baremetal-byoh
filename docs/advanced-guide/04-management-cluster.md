@@ -6,7 +6,7 @@ The management cluster hosts CAPI, BYOH and optional lifecycle extensions. Its p
 
 ## Compatibility and provenance
 
-Reference: kind with Kubernetes v1.36.4, CAPI v1.14.4, matching kubeadm providers, BYOH v1beta1 contract. The documented CAPI v1.14 management Kubernetes range is v1.33–v1.37. The provider itself is built against the Cluster API v1.14.3 Go module and implements the v1beta1 contract; the v1.14.4 versions above are the management-plane and `clusterctl` runtime versions. Verify all selected versions, including cert-manager. Pin source commits, image digests, agent artifact SHA-256, package checksums and manifests. Record actual running identities and actual executed script hashes; hash verification alone does not establish authenticity or security. Automatic script evidence coverage remains a follow-up requirement.
+Reference: kind with Kubernetes v1.36.4, CAPI v1.15.1, matching kubeadm providers, BYOH v1beta1 contract. The documented CAPI v1.15 management Kubernetes range is v1.34–v1.38. The provider itself is built against the Cluster API v1.15.1 Go module and implements the v1beta1 contract, which CAPI v1.15 still accepts; the v1.15.1 versions above are the management-plane and `clusterctl` runtime versions. Verify all selected versions, including cert-manager. Pin source commits, image digests, agent artifact SHA-256, package checksums and manifests. Record actual running identities and actual executed script hashes; hash verification alone does not establish authenticity or security. Automatic script evidence coverage remains a follow-up requirement.
 
 ![Artifact provenance](images/artifact-provenance.svg)
 
@@ -43,7 +43,7 @@ Illustrative pinned CAPI initialization, pending exact CLI and artifact validati
 
 ```bash
 clusterctl init --kubeconfig "$MGMT_KUBECONFIG" --kubeconfig-context "$MGMT_CONTEXT" \
-  --core cluster-api:v1.14.4 --bootstrap kubeadm:v1.14.4 --control-plane kubeadm:v1.14.4
+  --core cluster-api:v1.15.1 --bootstrap kubeadm:v1.15.1 --control-plane kubeadm:v1.15.1
 ```
 
 Inspect deployments, CRDs, certificates, provider inventory and running image IDs. The verified OpenKubes BYOH provider manifest and metadata must be obtained from an approved revision. Do not silently install upstream Superbrothers assets when OpenKubes extensions are required. Release-based and verified-manifest installation paths remain packaging review items; no release URL is invented. Enable manual CSR approval (`MANUAL_CSR_APPROVAL=enable`) through the verified installation configuration.

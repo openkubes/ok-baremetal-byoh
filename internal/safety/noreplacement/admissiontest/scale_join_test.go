@@ -37,7 +37,9 @@ import (
 	"sigs.k8s.io/cluster-api/controllers/clustercache"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 )
 
@@ -89,8 +91,8 @@ func testScaleJoinAdmissionChain(t *testing.T, reject bool) {
 			groups = []string{"system:serviceaccounts", "system:serviceaccounts:guard", "system:authenticated"}
 		}
 		config.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: groups}
-		c, err := client.New(config, client.Options{Scheme: scheme})
-		check(err)
+		c, clientErr := client.New(config, client.Options{Scheme: scheme})
+		check(clientErr)
 		return c
 	}
 	const (
@@ -257,8 +259,8 @@ func testScaleJoinAdmissionChain(t *testing.T, reject bool) {
 	go func() { done <- server.Start(ctx) }()
 	for server.StartedChecker()(nil) != nil {
 		select {
-		case err := <-done:
-			t.Fatalf("webhook stopped: %v", err)
+		case serveErr := <-done:
+			t.Fatalf("webhook stopped: %v", serveErr)
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		case <-time.After(25 * time.Millisecond):
@@ -276,8 +278,8 @@ func testScaleJoinAdmissionChain(t *testing.T, reject bool) {
 	check(capiClient.Update(ctx, ms))
 	apply := func(o client.Object, options ...client.PatchOption) error {
 		t.Helper()
-		raw, err := json.Marshal(o)
-		check(err)
+		raw, marshalErr := json.Marshal(o)
+		check(marshalErr)
 		return capiClient.Patch(ctx, o, client.RawPatch(types.ApplyPatchType, raw),
 			append([]client.PatchOption{client.FieldOwner("capi-machineset"), client.ForceOwnership}, options...)...)
 	}
@@ -325,6 +327,12 @@ func testScaleJoinAdmissionChain(t *testing.T, reject bool) {
 	reconciler := cabpk.Reconciler{Client: bootstrapClient, SecretCachingClient: bootstrapClient, APIReader: bootstrapClient,
 		ClusterCache:    clustercache.NewFakeClusterCache(admin, client.ObjectKeyFromObject(cluster)),
 		KubeadmInitLock: locking.NewControlPlaneInitMutex(bootstrapClient), TokenTTL: cabpk.DefaultTokenTTL}
+	// Cluster API v1.15 reconcilers record their writes on the controller that SetupWithManager builds. The manager is
+	// never started: Reconcile is still called directly, with the bootstrap identity's client set above.
+	mgr, mgrErr := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: "0"})
+	check(mgrErr)
+	check(reconciler.SetupWithManager(ctx, mgr, controller.Options{SkipNameValidation: ptr(true)}))
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(boot)}
 	// Native reconciliation initializes the Paused condition before generating data.
 	_, err = reconciler.Reconcile(ctx, request)
@@ -338,6 +346,10 @@ func testScaleJoinAdmissionChain(t *testing.T, reject bool) {
 		deny(err)
 	} else {
 		check(err)
+		// Cluster API v1.15 persists the discovery fields in their own patch and writes bootstrap data on the next
+		// reconcile.
+		_, dataErr := reconciler.Reconcile(ctx, request)
+		check(dataErr)
 	}
 	check(admin.Get(ctx, request.NamespacedName, boot))
 	discovery, _, err := unstructured.NestedMap(boot.Object, "spec", "joinConfiguration", "discovery", "bootstrapToken")
@@ -345,10 +357,17 @@ func testScaleJoinAdmissionChain(t *testing.T, reject bool) {
 	published, _, err := unstructured.NestedString(boot.Object, "status", "dataSecretName")
 	check(err)
 	data := &corev1.Secret{}
-	// Native CABPK writes bootstrap data before attempting its spec/status patches.
-	check(admin.Get(ctx, request.NamespacedName, data))
-	if len(data.OwnerReferences) != 1 || data.OwnerReferences[0].UID != boot.GetUID() {
-		t.Fatal("CABPK data Secret is outside the original clone")
+	dataErr := admin.Get(ctx, request.NamespacedName, data)
+	if reject {
+		// Cluster API v1.15 patches the discovery fields before it writes bootstrap data: the denied patch leaves none.
+		if !apierrors.IsNotFound(dataErr) {
+			t.Fatalf("a denied discovery left CABPK bootstrap data: %v", dataErr)
+		}
+	} else {
+		check(dataErr)
+		if len(data.OwnerReferences) != 1 || data.OwnerReferences[0].UID != boot.GetUID() {
+			t.Fatal("CABPK data Secret is outside the original clone")
+		}
 	}
 	tokens := &corev1.SecretList{}
 	check(admin.List(ctx, tokens, client.InNamespace("kube-system")))
@@ -370,11 +389,6 @@ func testScaleJoinAdmissionChain(t *testing.T, reject bool) {
 			t.Fatal("a denied discovery became usable through bootstrap status")
 		}
 		verifyBootstrapTokenCleanup(t, ctx, cfg, admin, minted, token)
-		uid, rv := data.UID, data.ResourceVersion
-		check(admin.Delete(ctx, data, client.Preconditions{UID: &uid, ResourceVersion: &rv}))
-		if err := admin.Get(ctx, request.NamespacedName, &corev1.Secret{}); !apierrors.IsNotFound(err) {
-			t.Fatalf("isolated CABPK data Secret cleanup was not confirmed: %v", err)
-		}
 		return
 	}
 	if published != "worker" || discovery["apiServerEndpoint"] != cluster.Spec.ControlPlaneEndpoint.String() ||

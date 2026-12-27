@@ -11,7 +11,7 @@ import (
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 )
 
-// workerMachine is a moved worker Machine (controller = ms-new) as CAPI v1.14.3
+// workerMachine is a moved worker Machine (controller = ms-new) as CAPI v1.15.1
 // leaves it after MD-MOVE: set-name still names the source MS and the controller
 // ownerRef carries no blockOwnerDeletion (util.ReplaceOwnerRef).
 func workerMachine() *clusterv1.Machine {

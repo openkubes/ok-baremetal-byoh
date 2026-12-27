@@ -3,7 +3,7 @@
 **Status:** Architecture overview draft  
 **Implementation repository:** `openkubes/ok-baremetal-byoh`  
 **Architecture decisions:** [ADR-Platform-047](https://github.com/openkubes/openkubes/blob/main/architecture/decisions/ADR-Platform-047-no-replacement-and-inplace-upgrade-exceptions.md) and [ADR-Platform-048](https://github.com/openkubes/openkubes/blob/main/architecture/decisions/ADR-Platform-048-infrastructure-lifecycle-strategies.md)  
-**CAPI compatibility baseline:** Cluster API v1.14.x; validate exact component versions before relying on a specific lifecycle behavior.
+**CAPI compatibility baseline:** Cluster API v1.15.x; validate exact component versions before relying on a specific lifecycle behavior.
 
 > This document describes the current OpenKubes-maintained BYOH provider, the safety work merged in PR #23, and the intended lifecycle direction. It distinguishes implemented capabilities from design and implementation work that remains open.
 

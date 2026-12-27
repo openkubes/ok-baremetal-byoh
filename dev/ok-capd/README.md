@@ -7,9 +7,9 @@ BYOH management workflow.
 
 - Creates a dedicated Kind management cluster named `ok-capd-dev`.
 - Installs CAPI core, Kubeadm Bootstrap, Kubeadm Control Plane and CAPD.
-- Pins the CAPI/CAPD release line to v1.14.4.
+- Pins the CAPI/CAPD release line to v1.15.1.
 - Pins the Kind node image / Kubernetes version to v1.36.4.
-- Pins cert-manager to v1.21.3 through the CAPI v1.14 clusterctl configuration.
+- Pins cert-manager to v1.21.3 through the CAPI v1.15 clusterctl configuration (its default is v1.21.3).
 - Verifies that CAPD can access the Docker socket through the Kind node.
 - Does not install the BYOH provider, RuntimeSDK test extensions or No-Replacement Guard yet.
 
@@ -36,7 +36,7 @@ Install and put these tools on `PATH`:
 - Docker CLI and a running Linux-container Docker daemon
 - kind
 - kubectl
-- clusterctl v1.14.4
+- clusterctl v1.15.1
 - jq
 - curl
 - Python 3

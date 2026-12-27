@@ -7,7 +7,7 @@ import "time"
 
 // This file is the PURE, dependency-free transition matcher. It classifies an
 // old->new Machine diff into exactly one enumerated in-place transition SHAPE
-// (or none), strictly, so the guard can authorize only the writes CAPI v1.14.3
+// (or none), strictly, so the guard can authorize only the writes CAPI v1.15.1
 // actually performs during in-place (see the M1 matrix). The CAPI-typed
 // extractor that fills MachineChange from clusterv1.Machine objects lives in the
 // admission adapter and is built/integration-tested on the Mac / in CI (PENDING).
@@ -52,7 +52,7 @@ type MachineChange struct {
 	MDUniqueLabelChanged bool // machine-template-hash
 	// SetNameLabelChanged: cluster.x-k8s.io/set-name differs. After an MD-MOVE the
 	// target MachineSet re-aligns this label to itself (syncMachines and
-	// completeMoveMachine, CAPI v1.14.3). Permitted ONLY when the new value equals
+	// completeMoveMachine, CAPI v1.15.1). Permitted ONLY when the new value equals
 	// the (unchanged) controller MachineSet name (SetNameMatchesController).
 	SetNameLabelChanged          bool
 	SetNameMatchesController     bool

@@ -114,6 +114,52 @@ after a failed installation.
   fails after `kubeadm upgrade` and a restored etcd may need its checkpoint removed by an operator before a new
   attempt; success uncordons the Node even if it was cordoned before the upgrade; the drainer may evict on every
   Node (PodDisruptionBudgets apply); a registered namespace without the label is not guarded (preflight checks it).
+- **B1, `remediation-for` (Cluster API v1.15):** see [below](#b1-a-control-plane-machine-that-carries-remediation-for).
+
+### B1: a control-plane Machine that carries remediation-for
+
+> **Status: limitation, documented for independent review. The guard is unchanged. The remediation procedure below
+> is a proposal and is NOT supported until it has been proven in a disposable lab and approved.**
+
+**Behaviour.** From Cluster API v1.15, KCP starts an in-place update with a single merge patch. That patch sets
+`cluster.x-k8s.io/update-in-progress` and deletes `controlplane.cluster.x-k8s.io/remediation-for` from the Machine
+(`controlplane/kubeadm/reconcilers/kubeadmcontrolplane/inplace_trigger.go:69` at v1.15.1: "if a remediation sequence
+was in progress, we should start a new one"). Cluster API v1.14 left the annotation in place. The guard admits only
+the reserved keys of the in-place transition (`inPlaceReservedKeys`) and denies any other change to reserved Machine
+metadata, so it denies this patch. `TestClusterAPIWrites` ("the v1.15 Machine trigger that removes
+remediation-for") proves it.
+
+**Effect (fail-closed).** The patch is denied before `update-in-progress` is written. KCP returns the error and
+retries. `canUpdateMachine` keeps answering in-place, so KCP does not fall back to a replacement, and the guard
+would deny one anyway. The control-plane rollout stalls at that Machine. No Machine, ByoMachine or host is changed.
+MachineDeployment Machines are not affected: only KCP writes this annotation.
+
+**Exposure.** KCP writes `remediation-for` only on a Machine it creates to replace a remediated one. The supported
+profile has no MachineHealthCheck: provisioning and host reuse reject one in the namespace. The guard denies
+Machine creation in a protected namespace. So the annotation is not reachable on the supported path. It can appear
+only on a cluster that went through KCP remediation before it was protected, or outside the supported profile.
+
+**Detection (proposed).** Before an upgrade changes the KCP version, the upgrade check lists the control-plane
+Machines of the cluster that carry `controlplane.cluster.x-k8s.io/remediation-for`. Any hit stops the upgrade before
+it starts.
+
+**Remediation procedure (proposed, not supported yet).** It reuses only the existing, audited Decommission
+operations, and keeps the unprotected window free of any lifecycle change:
+1. Confirm no upgrade is running (`hack/inplace/progress.sh`) and KCP is stable: no
+   `controlplane.cluster.x-k8s.io/remediation-in-progress` on the KCP, every control-plane Machine and Node Ready,
+   etcd healthy, and the Machine named in the annotation no longer exists.
+2. Record the evidence (the Machine, the annotation value, KCP and Machine resourceVersions) and obtain approval.
+3. Platform admin: remove the namespace from the trusted registry and roll the guard. Then remove the
+   namespace label (Decommission steps 2–3).
+4. Remove the annotation from the affected Machines only
+   (`kubectl annotate machine <name> controlplane.cluster.x-k8s.io/remediation-for-`). Cluster API documents the
+   only consequence: the KCP remediation retry counter restarts from zero.
+5. Restore the label and the registry entry and roll the guard. Verify that a server-side dry-run Machine delete is
+   denied again and that KCP, Machine and ByoMachine identities are unchanged against step 2.
+6. Start the upgrade only after the check in "Detection" passes.
+
+**Alternative, deferred.** The guard could admit the removal of exactly this key, only together with the
+`update-in-progress` trigger, under a claimed grant. That changes guard enforcement and needs a founder decision.
 
 
 While a namespace is protected, the guard denies Machine and KCP/MD CREATE/DELETE, so a teardown
