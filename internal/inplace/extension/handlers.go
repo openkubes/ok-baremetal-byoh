@@ -38,6 +38,9 @@ import (
 const (
 	byoMachineKind    = "ByoMachine"
 	dockerMachineKind = "DockerMachine"
+	// devMachineKind is the CAPD machine kind that replaces DockerMachine: Cluster API v1.15 installs only the Dev*
+	// types on a new management cluster, while an upgraded one keeps its DockerMachines.
+	devMachineKind = "DevMachine"
 )
 
 // Defaults of the extension. The upgrade timeout covers the bounded steps of
@@ -64,8 +67,8 @@ type ExtensionHandlers struct {
 	// Now is time.Now by default.
 	Now func() time.Time
 	// SimulateDockerMachines lets the CAPD lab test the control loop with
-	// DockerMachines: the update of such a Machine only waits. It never
-	// applies to ByoMachines.
+	// CAPD Machines (DockerMachine or DevMachine): the update of such a Machine
+	// only waits. It never applies to ByoMachines.
 	SimulateDockerMachines bool
 
 	simulated     sync.Map // key -> time.Time (start of a simulated update)
@@ -101,15 +104,20 @@ func (h *ExtensionHandlers) supportedInfrastructure(kind string) bool {
 	switch kind {
 	case byoMachineKind:
 		return h.Nodes != nil && h.Client != nil
-	case dockerMachineKind:
+	case dockerMachineKind, devMachineKind:
 		return h.SimulateDockerMachines
 	}
 	return false
 }
 
+// simulatesKind reports whether the update of a Machine of the infrastructure kind is the CAPD lab simulation.
+func (h *ExtensionHandlers) simulatesKind(kind string) bool {
+	return h.SimulateDockerMachines && (kind == dockerMachineKind || kind == devMachineKind)
+}
+
 // canUpdateVersion reports why the extension does not take over a version
 // change in place, or nil. It takes only a supported transition to a pinned
-// version (a simulated DockerMachine needs no pin).
+// version (a simulated CAPD Machine needs no pin).
 func (h *ExtensionHandlers) canUpdateVersion(infraKind, from, to string) error {
 	if from == to {
 		return nil
@@ -215,7 +223,7 @@ func (h *ExtensionHandlers) DoUpdateMachine(ctx context.Context, req *runtimehoo
 	switch kind := machine.Spec.InfrastructureRef.Kind; {
 	case kind == byoMachineKind && h.supportedInfrastructure(kind):
 		out = h.updateByoMachine(ctx, machine)
-	case kind == dockerMachineKind && h.SimulateDockerMachines:
+	case h.simulatesKind(kind):
 		out = h.simulateUpdate(machine)
 	default:
 		out = failed("the extension does not update %s Machines in place", kind)
@@ -237,7 +245,7 @@ func (h *ExtensionHandlers) DoUpdateMachine(ctx context.Context, req *runtimehoo
 	}
 }
 
-// simulateUpdate is the CAPD lab update of a DockerMachine: it waits for
+// simulateUpdate is the CAPD lab update of a DockerMachine or DevMachine: it waits for
 // completeAfter and does no host work, so it proves only the CAPI control
 // loop (labs/byoh-inplace-spike/guarded/README.md).
 func (h *ExtensionHandlers) simulateUpdate(machine *clusterv1.Machine) outcome {
@@ -247,9 +255,9 @@ func (h *ExtensionHandlers) simulateUpdate(machine *clusterv1.Machine) outcome {
 	started, loaded := h.simulated.LoadOrStore(key, now)
 	if loaded && inplace.UpdateDone(started.(time.Time), now, h.completeAfter) {
 		h.simulated.Delete(key)
-		return done("simulated in-place update complete (CAPD DockerMachine, no host work performed)")
+		return done("simulated in-place update complete (CAPD machine, no host work performed)")
 	}
-	return waiting(retryShort, "simulated in-place update in progress (CAPD DockerMachine, no host work performed)")
+	return waiting(retryShort, "simulated in-place update in progress (CAPD machine, no host work performed)")
 }
 
 // createJSONPatch builds an RFC 6902 JSON patch from a marshaled original and a

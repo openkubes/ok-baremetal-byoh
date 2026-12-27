@@ -18,7 +18,7 @@ echo "=========== ASSERTIONS: $SCENARIO (target $TARGET) ==========="
 
 # #1 identity preserved (Machine + infra-machine UIDs)
 [ "$(uids Machine "$B")" = "$(uids Machine "$A")" ] && pass "#1 Machine UIDs unchanged" || fail "#1 Machine UIDs changed"
-[ "$(uids DockerMachine "$B")" = "$(uids DockerMachine "$A")" ] && pass "#1 infra-machine(DockerMachine) UIDs unchanged" || fail "#1 infra-machine UIDs changed"
+[ "$(uids DevMachine "$B")" = "$(uids DevMachine "$A")" ] && pass "#1 infra-machine(DevMachine) UIDs unchanged" || fail "#1 infra-machine UIDs changed"
 
 # #4 no unexpected create/delete (names/count + events)
 [ "$(names Machine "$B")" = "$(names Machine "$A")" ] && pass "#4 Machine set identical" || fail "#4 Machine set changed: [$(names Machine "$B")]->[$(names Machine "$A")]"
