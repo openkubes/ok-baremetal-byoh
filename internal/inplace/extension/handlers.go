@@ -145,8 +145,9 @@ func (h *ExtensionHandlers) canUpdateVersion(infraKind, from, to string) error {
 // resulting Machine deletion and the rollout stops visibly.
 //
 // The answer always states that the update affects availability. For the only
-// control-plane Machine of a cluster it also allows only the in-place update
-// when the extension takes over the change.
+// control-plane Machine of a cluster it always allows only the in-place
+// update, also when the extension declines: Cluster API then blocks the
+// rollout visibly instead of replacing it. This does not depend on the Guard.
 func (h *ExtensionHandlers) DoCanUpdateMachine(ctx context.Context, req *runtimehooksv1.CanUpdateMachineRequest, resp *runtimehooksv1.CanUpdateMachineResponse) {
 	modified := req.Current.Machine.DeepCopy()
 	cur := inplace.SpecView{Version: modified.Spec.Version}
@@ -161,20 +162,19 @@ func (h *ExtensionHandlers) DoCanUpdateMachine(ctx context.Context, req *runtime
 	// Availability is stated truthfully: a BYOH update drains the Node, restarts kubelet and, on a control plane,
 	// restarts the static pods (kube-apiserver, etcd), so the Machine is unavailable while it updates.
 	resp.AffectsAvailability = new(true)
-	// Only if this extension takes over the change: the only control-plane Machine of a cluster must not be replaced
-	// instead (no spare host; replacing it is not an alternative to its in-place update). Cluster API then updates it
-	// in place or blocks the rollout visibly, but never scales up a replacement (allowedOperations).
-	if accepted.Version != cur.Version {
-		single, err := h.singletonControlPlane(ctx, &req.Current.Machine)
-		if err != nil {
-			resp.Status = runtimehooksv1.ResponseStatusFailure
-			resp.Message = pkgerrors.Wrap(err, "list the control-plane Machines").Error()
-			return
-		}
-		if single {
-			resp.AllowedOperations = &[]runtimehooksv1.MachineUpdateOperation{runtimehooksv1.MachineUpdateOperationUpdateInPlace}
-			ctrl.LoggerFrom(ctx).Info("Only in-place for the singleton control plane", "Machine", req.Current.Machine.Name)
-		}
+	// The only control-plane Machine of a cluster is never replaced (no spare host; replacing it is not an alternative
+	// to its in-place update), whether this extension takes over the change or declines it (fail closed, with or
+	// without the Guard). Cluster API then updates it in place or blocks the rollout visibly, but never scales up a
+	// replacement (allowedOperations).
+	single, err := h.singletonControlPlane(ctx, &req.Current.Machine)
+	if err != nil {
+		resp.Status = runtimehooksv1.ResponseStatusFailure
+		resp.Message = pkgerrors.Wrap(err, "list the control-plane Machines").Error()
+		return
+	}
+	if single {
+		resp.AllowedOperations = &[]runtimehooksv1.MachineUpdateOperation{runtimehooksv1.MachineUpdateOperationUpdateInPlace}
+		ctrl.LoggerFrom(ctx).Info("Only in-place for the singleton control plane", "Machine", req.Current.Machine.Name, "accepted", accepted.Version != cur.Version)
 	}
 
 	marshaledCurrent, err := json.Marshal(req.Current.Machine)

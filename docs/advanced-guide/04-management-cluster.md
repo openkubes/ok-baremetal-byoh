@@ -50,9 +50,9 @@ Inspect deployments, CRDs, certificates, provider inventory and running image ID
 
 ## Optional in-place extensions
 
-Native initial provisioning does not require the upgrade extension. Protected upgrades require compatible BYOH CRDs/controller/agents, approved authorization identities, namespace-scoped execution RBAC, guard registry and policies, pinned extension and package lock, RuntimeSDK/InPlaceUpdates gates on applicable CAPI controllers, and ExtensionConfig discovery. Follow the reviewed rollout sequence and approvals, especially for existing clusters.
+Native initial provisioning does not require the upgrade extension. Protected upgrades require compatible BYOH CRDs/controller/agents, approved authorization identities, namespace-scoped execution RBAC, guard registry and policies, pinned extension and package lock, RuntimeSDK/InPlaceUpdates gates on applicable CAPI controllers, and an ExtensionConfig that is discovered and routed to the workload namespace by its name, independent of the Guard label (`hack/inplace/preflight.sh` checks both). Follow the reviewed rollout sequence and approvals, especially for existing clusters.
 
-`config/inplace/base` contains namespace, guard, extension, webhooks, hardening, ExtensionConfig and package lock. It is not a standalone deployment: images are intentionally unpinned and a reviewed overlay must supply digests, trusted registry, protected namespaces and RBAC. Do not apply the base directly.
+`config/inplace/base` contains namespace, guard, extension, webhooks, hardening, ExtensionConfig and package lock. It is not a standalone deployment: images are intentionally unpinned and a reviewed overlay must supply digests, trusted registry, the workload namespace (ExtensionConfig selector and namespaced RBAC). Do not apply the base directly.
 
 Verify discovered handlers and actual hook responses, fail-closed behavior and negative tests in a dedicated test environment. Ready deployments alone are insufficient. Keep management and workload credentials separate and establish independent backup and restore testing. Guard production security remains NO-GO.
 

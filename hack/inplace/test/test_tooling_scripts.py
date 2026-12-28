@@ -4,6 +4,7 @@
 """Offline checks of shell tooling that only runs against a cluster: python3 -I hack/inplace/test/test_tooling_scripts.py
 
 Each check pins a defect found in the ha1 run of 2026-11-24, where the script reported a failure that was its own."""
+import json
 import os
 import re
 import subprocess
@@ -107,6 +108,47 @@ class PreflightSingleControlPlane(unittest.TestCase):
 
     def test_default_expects_three_control_planes(self):
         self.assertIn("CPS=${2:-3}", self.script)
+
+
+class ExtensionRouting(unittest.TestCase):
+    """Discovery alone does not route a Machine to the extension: the preflight requires that the ExtensionConfig
+    selects the workload namespace and no other one, whatever the Guard label (protection: none included)."""
+
+    def selector(self, namespace_selector):
+        spec = {} if namespace_selector is None else {"namespaceSelector": namespace_selector}
+        return subprocess.run(["jq", "-r", "-f", os.path.join(HERE, "..", "label-selector.jq")], input=json.dumps({"spec": spec}),
+                              capture_output=True, text=True, timeout=30)
+
+    def test_the_base_selects_the_workload_namespace_by_name(self):
+        with open(os.path.join(HERE, "..", "..", "..", "config", "inplace", "base", "extensionconfig.yaml")) as f:
+            text = f.read()
+        self.assertIn("  namespaceSelector:\n    matchExpressions:\n      - key: kubernetes.io/metadata.name\n"
+                      "        operator: In\n        values: [\"ha1\"]\n", text)
+        self.assertNotIn("in-place-only", text)
+
+    def test_selectors_become_api_server_label_selectors(self):
+        cases = [({"matchExpressions": [{"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["ha1"]}]},
+                  "kubernetes.io/metadata.name in (ha1)"),
+                 ({"matchLabels": {"safety.openkubes.org/in-place-only": "true"}}, "safety.openkubes.org/in-place-only=true"),
+                 ({"matchLabels": {"a": "b"}, "matchExpressions": [{"key": "c", "operator": "DoesNotExist"},
+                                                                   {"key": "d", "operator": "Exists"},
+                                                                   {"key": "e", "operator": "NotIn", "values": ["x", "y"]}]},
+                  "a=b,!c,d,e notin (x,y)")]
+        for namespace_selector, want in cases:
+            result = self.selector(namespace_selector)
+            self.assertEqual((result.returncode, result.stdout.strip()), (0, want))
+
+    def test_cluster_wide_and_unknown_selectors_are_errors(self):
+        for namespace_selector in (None, {}, {"matchLabels": {}}, {"matchExpressions": [{"key": "a", "operator": "Gt", "values": ["1"]}]}):
+            result = self.selector(namespace_selector)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+
+    def test_preflight_requires_exactly_this_namespace(self):
+        script = code("preflight.sh")
+        self.assertIn('selector=$(jq -r -f "$HERE/label-selector.jq"', script)
+        self.assertIn('routed=$(k get namespaces -l "$selector"', script)
+        self.assertIn('check "extension routed to $NS only" "$(is "$routed" "$NS ")"', script)
 
 
 if __name__ == "__main__":

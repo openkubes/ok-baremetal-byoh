@@ -567,8 +567,9 @@ func TestCanUpdateMachineAvailabilityAndOperations(t *testing.T) {
 	}{
 		{"three control planes", nil, "cp-1", toV, nil},
 		{"the single control plane", []string{"cp-2", "cp-3"}, "cp-1", toV, inPlaceOnly},
-		{"the single control plane, change declined", []string{"cp-2", "cp-3"}, "cp-1", "v1.37.1", nil},
-		{"the single control plane, no version change", []string{"cp-2", "cp-3"}, "cp-1", from, nil},
+		{"the single control plane, change declined (fail closed)", []string{"cp-2", "cp-3"}, "cp-1", "v1.37.1", inPlaceOnly},
+		{"the single control plane, no version change (fail closed)", []string{"cp-2", "cp-3"}, "cp-1", from, inPlaceOnly},
+		{"three control planes, change declined", nil, "cp-1", "v1.37.1", nil},
 		{"a worker of a singleton cluster", []string{"cp-2", "cp-3", "w-2"}, "w-1", toV, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -11,7 +11,8 @@
 # Optional: GW_SSH="ssh -o UserKnownHostsFile=... -o StrictHostKeyChecking=yes root@GW" adds the HAProxy check;
 # OKX_DIRECT_CONTROL_PLANES instead verifies the workload listener and each approved control-plane API directly.
 # OKX_CILIUM_PRERELEASE=<version> approves a pinned Cilium pre-release of cilium-compat.json for this run.
-# OKX_PROTECTION=none checks a workload without Guard protection: its namespace must be unlabelled.
+# OKX_PROTECTION=none checks a workload without Guard protection: its namespace must be unlabelled. Both modes require
+# the extension to be routed to the namespace (its ExtensionConfig selects it by name, never by the Guard label).
 # A single control plane (CONTROL_PLANES 1) keeps KCP maxSurge 1, because KCP admission rejects 0 below three replicas.
 # The extension of this commit declares the only control-plane Machine in-place only (no Replace). The A1 KCP then
 # updates it in place, accepting the API downtime. HA still requires maxSurge 0.
@@ -74,8 +75,15 @@ for d in capi-system/capi-controller-manager capi-kubeadm-control-plane-system/c
 done
 sdk=$(k -n capi-system get deploy capi-controller-manager -o jsonpath='{.spec.template.spec.containers[0].args}' | grep -o 'RuntimeSDK=true' || true)
 check "RuntimeSDK" "$(is "$sdk" RuntimeSDK=true)" "${sdk:-off}"
-disc=$(k get extensionconfig okx-inplace-extension -o jsonpath='{.status.conditions[?(@.type=="Discovered")].status}' 2>/dev/null || true)
+ext=$(k get extensionconfig okx-inplace-extension -o json 2>/dev/null || true)
+disc=$(jq -r '[.status.conditions[]? | select(.type == "Discovered") | .status] | first // ""' <<<"${ext:-null}" 2>/dev/null || true)
 check "ExtensionConfig Discovered" "$(is "$disc" True)" "${disc:-absent}"
+# Discovery alone does not route a Machine to the extension: its namespaceSelector must select this namespace and no
+# other one. The API server evaluates the selector (label-selector.jq), independent of the Guard label.
+selector=$(jq -r -f "$HERE/label-selector.jq" <<<"${ext:-null}" 2>/dev/null || true)
+routed=""
+[ -z "$selector" ] || routed=$(k get namespaces -l "$selector" -o jsonpath='{range .items[*]}{.metadata.name}{" "}{end}' 2>/dev/null || true)
+check "extension routed to $NS only" "$(is "$routed" "$NS ")" "${routed:-no namespace} (selector: ${selector:-none or cluster-wide})"
 hooks=$(k get validatingwebhookconfiguration okx-no-replacement-guard -o jsonpath='{range .webhooks[*]}{.failurePolicy}{" "}{end}' 2>/dev/null || true)
 nfail=$(wc -w <<<"$hooks" | tr -d ' ')
 check "guard webhooks (6, Fail)" "$(is "$nfail/$(tr ' ' '\n' <<<"$hooks" | grep -c '^Fail$' || true)" 6/6)" "$hooks"
