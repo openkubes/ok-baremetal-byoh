@@ -7,10 +7,14 @@
 # Exit 0 READY, 2 BLOCKED (every failed check is listed), 1 error.
 # OKX_DIRECT_CONTROL_PLANES: v1
 # OKX_PROTECTION: v1
+# OKX_SINGLE_CONTROL_PLANE: v1
 # Optional: GW_SSH="ssh -o UserKnownHostsFile=... -o StrictHostKeyChecking=yes root@GW" adds the HAProxy check;
 # OKX_DIRECT_CONTROL_PLANES instead verifies the workload listener and each approved control-plane API directly.
 # OKX_CILIUM_PRERELEASE=<version> approves a pinned Cilium pre-release of cilium-compat.json for this run.
 # OKX_PROTECTION=none checks a workload without Guard protection: its namespace must be unlabelled.
+# A single control plane (CONTROL_PLANES 1) keeps KCP maxSurge 1, because KCP admission rejects 0 below three replicas.
+# The extension of this commit declares the only control-plane Machine in-place only (no Replace). The A1 KCP then
+# updates it in place, accepting the API downtime. HA still requires maxSurge 0.
 case "${OKX_PROTECTION:-}" in "" | none) ;; *) echo "refused: OKX_PROTECTION must be empty or none" >&2; exit 1 ;; esac
 . "$(dirname "$0")/lib.sh"
 
@@ -30,7 +34,11 @@ check "Cluster Available" "$(is "$avail" True)" "$avail"
 kcp=$(k -n "$NS" get kcp -l "cluster.x-k8s.io/cluster-name=$CLUSTER" -o jsonpath='{.items[0].metadata.name}')
 read -r rep ready upd ver surge <<<"$(k -n "$NS" get kcp "$kcp" -o jsonpath='{.spec.replicas} {.status.readyReplicas} {.status.upToDateReplicas} {.spec.version} {.spec.rollout.strategy.rollingUpdate.maxSurge}')"
 check "KCP $kcp replicas" "$(is "$rep/$ready/$upd" "$CPS/$CPS/$CPS")" "$rep/$ready/$upd"
-check "KCP maxSurge is 0" "$(is "$surge" 0)" "maxSurge=$surge (a surge creates a replacement Machine)"
+if [ "$CPS" = 1 ]; then
+	check "KCP maxSurge is 1 (single control plane)" "$(is "$surge" 1)" "maxSurge=$surge (in place only: the extension allows no Replace)"
+else
+	check "KCP maxSurge is 0" "$(is "$surge" 0)" "maxSurge=$surge (a surge creates a replacement Machine)"
+fi
 FROM=$ver
 python3 - "$FROM" "$TARGET" <<'PY' && tr_ok=ok || tr_ok=no
 import re, sys

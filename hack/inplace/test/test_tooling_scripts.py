@@ -90,5 +90,24 @@ class PreflightProtection(unittest.TestCase):
         self.assertIn("set MGMT_KUBECONFIG", result.stderr)   # lib.sh: the identity inputs come next
 
 
+class PreflightSingleControlPlane(unittest.TestCase):
+    """A single control plane keeps KCP maxSurge 1 (KCP admission rejects 0 below three replicas) and is updated in
+    place because this commit's extension allows no Replace for it; HA still requires maxSurge 0."""
+
+    def setUp(self):
+        self.script = code("preflight.sh")
+
+    def test_marker_announces_the_capability(self):
+        with open(os.path.join(HERE, "..", "preflight.sh")) as f:
+            self.assertIn("# OKX_SINGLE_CONTROL_PLANE: v1\n", f.read())
+
+    def test_singleton_requires_surge_one_and_ha_surge_zero(self):
+        self.assertIn('if [ "$CPS" = 1 ]; then\n\tcheck "KCP maxSurge is 1 (single control plane)" "$(is "$surge" 1)"', self.script)
+        self.assertIn('else\n\tcheck "KCP maxSurge is 0" "$(is "$surge" 0)"', self.script)
+
+    def test_default_expects_three_control_planes(self):
+        self.assertIn("CPS=${2:-3}", self.script)
+
+
 if __name__ == "__main__":
     unittest.main()
