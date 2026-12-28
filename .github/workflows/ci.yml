@@ -14,9 +14,33 @@ on:
     branches: [ main ]
 
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test CI classification
+        run: timeout --kill-after=5s 90s python3 -B .github/scripts/test_docs_only.py
+      - name: Classify changes and check documentation
+        id: classify
+        run: python3 -B .github/scripts/docs_only.py
+
   verify:
+    needs: scope
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
+    - name: Require successful scope and documentation checks
+      env:
+        SCOPE_RESULT: ${{ needs.scope.result }}
+      run: test "$SCOPE_RESULT" = success
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -24,9 +48,11 @@ jobs:
       run: python3 -m unittest discover -s hack/release
 
     - name: Verify the systemd unit of containerd in the installer
+      if: needs.scope.outputs.docs_only != 'true'
       run: make verify-containerd-service
 
     - name: Set up Go
+      if: needs.scope.outputs.docs_only != 'true'
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
       with:
         go-version-file: go.mod
@@ -34,6 +60,7 @@ jobs:
     # The test job does not regenerate these files, so that the committed ones
     # are tested; check here that they are up to date instead.
     - name: Verify the generated files and the format
+      if: needs.scope.outputs.docs_only != 'true'
       run: |
         make generate manifests cluster-templates cluster-templates-e2e fmt
         git diff --exit-code
@@ -45,12 +72,15 @@ jobs:
 
     # golangci-lint runs only on pull requests.
     - name: Vet
+      if: needs.scope.outputs.docs_only != 'true'
       run: make vet
 
   # Each architecture tests its deb package on a runner of the architecture,
   # so that the binary of the agent runs on arm64 as well. The amd64 runner
   # also builds the arm64 package, as the release builds both there.
   build-agent:
+      needs: scope
+      if: ${{ !cancelled() }}
       name: build-agent (${{ matrix.arch }})
       strategy:
         fail-fast: false
@@ -64,12 +94,18 @@ jobs:
             archs: arm64
       runs-on: ${{ matrix.runner }}
       steps:
+      - name: Require successful scope and documentation checks
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+        run: test "$SCOPE_RESULT" = success
       - name: Checkout code
+        if: needs.scope.outputs.docs_only != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # The agent is built in a container, so this job would save an empty
       # cache of Go first, and the other jobs would restore it.
       - name: Set up Go
+        if: needs.scope.outputs.docs_only != 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: go.mod
@@ -77,54 +113,79 @@ jobs:
 
       # This builds the binaries of the agent, and packages them.
       - name: Build the agent and its deb packages
+        if: needs.scope.outputs.docs_only != 'true'
         run: make host-agent-debs HOST_AGENT_ARCHS="${{ matrix.archs }}"
 
       # The runner is a throwaway machine with systemd, on which the test can
       # install and remove the package.
       - name: Test the deb package
+        if: needs.scope.outputs.docs_only != 'true'
         run: sudo hack/test-host-agent-deb.sh _dist/byoh-hostagent_*_${{ matrix.arch }}.deb
 
   build-image:
+    needs: scope
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
+    - name: Require successful scope and documentation checks
+      env:
+        SCOPE_RESULT: ${{ needs.scope.result }}
+      run: test "$SCOPE_RESULT" = success
     - name: Checkout code
+      if: needs.scope.outputs.docs_only != 'true'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
     # The default docker driver cannot build images for multiple platforms.
     - name: Set up Docker Buildx
+      if: needs.scope.outputs.docs_only != 'true'
       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
     - name: Build the manager image for amd64 and arm64
+      if: needs.scope.outputs.docs_only != 'true'
       run: make docker-buildx
 
   test:
+    needs: scope
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
+    - name: Require successful scope and documentation checks
+      env:
+        SCOPE_RESULT: ${{ needs.scope.result }}
+      run: test "$SCOPE_RESULT" = success
     - name: Check Docker Version
+      if: needs.scope.outputs.docs_only != 'true'
       run: docker --version
     
     - name: Uninstall podman if installed
+      if: needs.scope.outputs.docs_only != 'true'
       run: sudo apt-get purge podman && sudo rm -rf /etc/cni/net.d/
 
     - name: Checkout code
+      if: needs.scope.outputs.docs_only != 'true'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         fetch-depth: 0
 
     - name: Offline BYOH E2E security regression
+      if: needs.scope.outputs.docs_only != 'true'
       run: bash tests/offline/test-byoh-e2e.sh
 
     - name: turn off swap
+      if: needs.scope.outputs.docs_only != 'true'
       run: sudo swapoff -a
     
     - name: Set netfilter conntrack max
+      if: needs.scope.outputs.docs_only != 'true'
       run: sudo sysctl -w net.netfilter.nf_conntrack_max=131072
 
     - name: Set up Go
+      if: needs.scope.outputs.docs_only != 'true'
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
       with:
         go-version-file: go.mod
 
     # The verify job checks the generated files, the format and vet.
     - name: Run the tests
+      if: needs.scope.outputs.docs_only != 'true'
       run: make test-coverage
