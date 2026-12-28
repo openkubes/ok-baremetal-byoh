@@ -57,7 +57,7 @@ func classifyByoMachine(c ByoMachineChange) Shape {
 }
 
 // byoMachineUnchanged reports a request that changes nothing a grant has to
-// authorize. Cluster API v1.14.3 sends such requests in every in-place update,
+// authorize. Cluster API v1.15.1 sends such requests in every in-place update,
 // before and next to the transitions:
 //
 //   - the server-side dry-run applies of the current and the desired

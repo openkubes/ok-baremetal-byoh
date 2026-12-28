@@ -38,6 +38,9 @@ import (
 const (
 	byoMachineKind    = "ByoMachine"
 	dockerMachineKind = "DockerMachine"
+	// devMachineKind is the CAPD machine kind that replaces DockerMachine: Cluster API v1.15 installs only the Dev*
+	// types on a new management cluster, while an upgraded one keeps its DockerMachines.
+	devMachineKind = "DevMachine"
 )
 
 // Defaults of the extension. The upgrade timeout covers the bounded steps of
@@ -64,8 +67,8 @@ type ExtensionHandlers struct {
 	// Now is time.Now by default.
 	Now func() time.Time
 	// SimulateDockerMachines lets the CAPD lab test the control loop with
-	// DockerMachines: the update of such a Machine only waits. It never
-	// applies to ByoMachines.
+	// CAPD Machines (DockerMachine or DevMachine): the update of such a Machine
+	// only waits. It never applies to ByoMachines.
 	SimulateDockerMachines bool
 
 	simulated     sync.Map // key -> time.Time (start of a simulated update)
@@ -101,15 +104,20 @@ func (h *ExtensionHandlers) supportedInfrastructure(kind string) bool {
 	switch kind {
 	case byoMachineKind:
 		return h.Nodes != nil && h.Client != nil
-	case dockerMachineKind:
+	case dockerMachineKind, devMachineKind:
 		return h.SimulateDockerMachines
 	}
 	return false
 }
 
+// simulatesKind reports whether the update of a Machine of the infrastructure kind is the CAPD lab simulation.
+func (h *ExtensionHandlers) simulatesKind(kind string) bool {
+	return h.SimulateDockerMachines && (kind == dockerMachineKind || kind == devMachineKind)
+}
+
 // canUpdateVersion reports why the extension does not take over a version
 // change in place, or nil. It takes only a supported transition to a pinned
-// version (a simulated DockerMachine needs no pin).
+// version (a simulated CAPD Machine needs no pin).
 func (h *ExtensionHandlers) canUpdateVersion(infraKind, from, to string) error {
 	if from == to {
 		return nil
@@ -135,6 +143,11 @@ func (h *ExtensionHandlers) canUpdateVersion(infraKind, from, to string) error {
 // Declining leaves the remaining diff to CAPI, which then falls back to a
 // rollout: on a protected cluster the No-Replacement guard denies the
 // resulting Machine deletion and the rollout stops visibly.
+//
+// The answer always states that the update affects availability. For the only
+// control-plane Machine of a cluster it always allows only the in-place
+// update, also when the extension declines: Cluster API then blocks the
+// rollout visibly instead of replacing it. This does not depend on the Guard.
 func (h *ExtensionHandlers) DoCanUpdateMachine(ctx context.Context, req *runtimehooksv1.CanUpdateMachineRequest, resp *runtimehooksv1.CanUpdateMachineResponse) {
 	modified := req.Current.Machine.DeepCopy()
 	cur := inplace.SpecView{Version: modified.Spec.Version}
@@ -145,6 +158,24 @@ func (h *ExtensionHandlers) DoCanUpdateMachine(ctx context.Context, req *runtime
 	}
 	accepted, _ := inplace.AcceptInPlace(cur, des)
 	modified.Spec.Version = accepted.Version
+
+	// Availability is stated truthfully: a BYOH update drains the Node, restarts kubelet and, on a control plane,
+	// restarts the static pods (kube-apiserver, etcd), so the Machine is unavailable while it updates.
+	resp.AffectsAvailability = new(true)
+	// The only control-plane Machine of a cluster is never replaced (no spare host; replacing it is not an alternative
+	// to its in-place update), whether this extension takes over the change or declines it (fail closed, with or
+	// without the Guard). Cluster API then updates it in place or blocks the rollout visibly, but never scales up a
+	// replacement (allowedOperations).
+	single, err := h.singletonControlPlane(ctx, &req.Current.Machine)
+	if err != nil {
+		resp.Status = runtimehooksv1.ResponseStatusFailure
+		resp.Message = pkgerrors.Wrap(err, "list the control-plane Machines").Error()
+		return
+	}
+	if single {
+		resp.AllowedOperations = &[]runtimehooksv1.MachineUpdateOperation{runtimehooksv1.MachineUpdateOperationUpdateInPlace}
+		ctrl.LoggerFrom(ctx).Info("Only in-place for the singleton control plane", "Machine", req.Current.Machine.Name, "accepted", accepted.Version != cur.Version)
+	}
 
 	marshaledCurrent, err := json.Marshal(req.Current.Machine)
 	if err != nil {
@@ -164,6 +195,21 @@ func (h *ExtensionHandlers) DoCanUpdateMachine(ctx context.Context, req *runtime
 	resp.InfrastructureMachinePatch = emptyJSONPatch()
 	resp.BootstrapConfigPatch = emptyJSONPatch()
 	resp.Status = runtimehooksv1.ResponseStatusSuccess
+}
+
+// singletonControlPlane reports whether the Machine is the only control-plane Machine of its cluster. Cluster API calls
+// CanUpdateMachine only during a rollout and never while it scales a control plane up below its replicas, so a single
+// control-plane Machine means a KubeadmControlPlane with one replica.
+func (h *ExtensionHandlers) singletonControlPlane(ctx context.Context, m *clusterv1.Machine) (bool, error) {
+	if _, ok := m.Labels[clusterv1.MachineControlPlaneLabel]; !ok || h.Client == nil {
+		return false, nil
+	}
+	machines := &clusterv1.MachineList{}
+	if err := h.Client.List(ctx, machines, client.InNamespace(m.Namespace),
+		client.MatchingLabels{clusterv1.ClusterNameLabel: m.Spec.ClusterName}, client.HasLabels{clusterv1.MachineControlPlaneLabel}); err != nil {
+		return false, err
+	}
+	return len(machines.Items) == 1, nil
 }
 
 // machineKindOfTemplate is the kind of the infrastructure Machines that a MachineSet creates. Its template refers
@@ -215,7 +261,7 @@ func (h *ExtensionHandlers) DoUpdateMachine(ctx context.Context, req *runtimehoo
 	switch kind := machine.Spec.InfrastructureRef.Kind; {
 	case kind == byoMachineKind && h.supportedInfrastructure(kind):
 		out = h.updateByoMachine(ctx, machine)
-	case kind == dockerMachineKind && h.SimulateDockerMachines:
+	case h.simulatesKind(kind):
 		out = h.simulateUpdate(machine)
 	default:
 		out = failed("the extension does not update %s Machines in place", kind)
@@ -237,7 +283,7 @@ func (h *ExtensionHandlers) DoUpdateMachine(ctx context.Context, req *runtimehoo
 	}
 }
 
-// simulateUpdate is the CAPD lab update of a DockerMachine: it waits for
+// simulateUpdate is the CAPD lab update of a DockerMachine or DevMachine: it waits for
 // completeAfter and does no host work, so it proves only the CAPI control
 // loop (labs/byoh-inplace-spike/guarded/README.md).
 func (h *ExtensionHandlers) simulateUpdate(machine *clusterv1.Machine) outcome {
@@ -247,9 +293,9 @@ func (h *ExtensionHandlers) simulateUpdate(machine *clusterv1.Machine) outcome {
 	started, loaded := h.simulated.LoadOrStore(key, now)
 	if loaded && inplace.UpdateDone(started.(time.Time), now, h.completeAfter) {
 		h.simulated.Delete(key)
-		return done("simulated in-place update complete (CAPD DockerMachine, no host work performed)")
+		return done("simulated in-place update complete (CAPD machine, no host work performed)")
 	}
-	return waiting(retryShort, "simulated in-place update in progress (CAPD DockerMachine, no host work performed)")
+	return waiting(retryShort, "simulated in-place update in progress (CAPD machine, no host work performed)")
 }
 
 // createJSONPatch builds an RFC 6902 JSON patch from a marshaled original and a

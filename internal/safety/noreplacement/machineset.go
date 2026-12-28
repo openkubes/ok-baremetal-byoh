@@ -4,7 +4,7 @@
 package noreplacement
 
 // MachineSet admission is ALLOW-BY-DEFAULT (M3 security finding, proven against
-// cluster-api v1.14.3): the in-place MD move legitimately scales spec.replicas on
+// cluster-api v1.15.1): the in-place MD move legitimately scales spec.replicas on
 // the source/target MachineSets and creates the target MS, and every path to
 // actual machine replacement or an unauthorized version change terminates at a
 // Machine-level gate (Machine DELETE/CREATE deny + grant-gated Machine version
@@ -12,9 +12,10 @@ package noreplacement
 // in-place upgrades. So the ONLY MachineSet-specific capability we gate is the
 // pair of move-authorization annotations; everything else is allowed.
 
-// Move-authorization annotations on a MachineSet (CAPI v1.14.3).
+// Move-authorization annotations on a MachineSet (CAPI v1.15.1). Since v1.15 the
+// move-machines-to-machineset value is JSON; the Guard compares values, never parses them.
 const (
-	// The keys of cluster-api v1.14.3 (api/core/v1beta2/machineset_types.go):
+	// The keys of cluster-api v1.15.1 (api/core/v1beta2/machineset_types.go):
 	// AcknowledgedMoveAnnotation on the target, and the pair that routes a
 	// move, MachineSetReceiveMachinesFromMachineSetsAnnotation on the target
 	// and MachineSetMoveMachinesToMachineSetAnnotation on the source.

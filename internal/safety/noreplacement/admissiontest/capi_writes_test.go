@@ -42,8 +42,8 @@ var byoMachineGVK = schema.GroupVersionKind{Group: "infrastructure.cluster.x-k8s
 
 // TestClusterAPIWrites sends, through a real API server with the deployed
 // webhook configuration and the real grant reader, the requests that Cluster
-// API v1.14.3 sends for an InfraMachine and a MachineSet in an in-place
-// update, in their wire form (server-side apply, dry-run).
+// API v1.15.1 sends for a Machine, an InfraMachine and a MachineSet in an
+// in-place update, in their wire form (server-side apply, merge patch, dry-run).
 //
 //nolint:gocyclo,funlen // one API server for all requests.
 func TestClusterAPIWrites(t *testing.T) {
@@ -125,6 +125,11 @@ rules:
 			InfrastructureRef: clusterv1.ContractVersionedObjectReference{APIGroup: byoMachineGVK.Group, Kind: byoMachineGVK.Kind, Name: "bm-cp-1"}},
 	}
 	must(c.Create(ctx, machine))
+	remediated := machine.DeepCopy()
+	remediated.ObjectMeta = metav1.ObjectMeta{Name: "cp-2", Namespace: ns, Labels: machine.Labels, OwnerReferences: machine.OwnerReferences,
+		Annotations: map[string]string{"controlplane.cluster.x-k8s.io/remediation-for": `{"machine":"cp-0","timestamp":"2026-12-01T00:00:00Z","retryCount":0}`}}
+	remediated.Spec.InfrastructureRef.Name = "bm-cp-2"
+	must(c.Create(ctx, remediated))
 	// The InfraMachine as Cluster API applies it: spec, owner, labels and annotations.
 	infra := func(annotations map[string]any, edit func(map[string]any)) *unstructured.Unstructured {
 		u := &unstructured.Unstructured{Object: map[string]any{
@@ -240,6 +245,21 @@ rules:
 	denied("a spec change of the InfraMachine under the grant", apply(infra(marked, func(o map[string]any) { o["spec"] = map[string]any{"providerID": "byoh://other"} })))
 	allowed("the receive annotation under the grant", msPatch(receiveFrom, `"ha1-md-0-old"`))
 	allowed("the move annotation under the grant", msPatch(moveTo, `"ha1-md-0-new"`))
+	// Cluster API v1.15.1 writes the Machine trigger as a JSON value in a merge patch. The Guard checks presence only.
+	machinePatch := func(m *clusterv1.Machine, patch string) error {
+		return c.Patch(ctx, m.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(patch)), client.DryRunAll)
+	}
+	trigger := `"` + inProgress + `":"{\"affectsAvailability\":false}"`
+	allowed("the v1.15 Machine trigger with a JSON value", machinePatch(machine, `{"metadata":{"annotations":{`+trigger+`}}}`))
+	allowed("the v1.15 move annotation with a JSON value under the grant",
+		msPatch(moveTo, `"{\"name\":\"ha1-md-0-new\",\"affectsAvailability\":true}"`))
+	// The v1.15 trigger also removes remediation-for. The Guard keeps reserved annotations unchanged, so the trigger of a
+	// Machine that KCP created by remediation fails closed (work package blocker B1, decision pending).
+	denied("the v1.15 Machine trigger that removes remediation-for", machinePatch(remediated,
+		`{"metadata":{"annotations":{`+trigger+`,"controlplane.cluster.x-k8s.io/remediation-for":null}}}`))
+	// CompletedButDirty is never answered by the BYOH extension; the dirty mark stays closed.
+	denied("the dirty mark of a completed in-place update", machinePatch(machine,
+		`{"metadata":{"annotations":{"in-place-updates.internal.cluster.x-k8s.io/dirty":""}}}`))
 
 	// The replacement fallback stays closed, with and without a dry-run.
 	denied("Machine DELETE (fallback)", c.Delete(ctx, machine.DeepCopy()))

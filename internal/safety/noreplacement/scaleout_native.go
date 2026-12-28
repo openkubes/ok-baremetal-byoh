@@ -131,7 +131,7 @@ func ScaleOutClaimForMachine(req admission.Request, capiUser string, scope Scale
 	expected.ClusterName = set.Spec.ClusterName
 	expected.InfrastructureRef = machine.Spec.InfrastructureRef
 	expected.Bootstrap.ConfigRef = machine.Spec.Bootstrap.ConfigRef
-	// CAPI v1.14.4 defaults this field on Machine admission, not on the
+	// CAPI v1.15.1 defaults this field on Machine admission, not on the
 	// MachineSet template. An explicit template value still has to match.
 	if expected.Deletion.NodeDeletionTimeoutSeconds == nil && machine.Spec.Deletion.NodeDeletionTimeoutSeconds != nil {
 		expected.Deletion.NodeDeletionTimeoutSeconds = ptr.To(int32(10))

@@ -35,7 +35,7 @@ GINKGO_PKG := github.com/onsi/ginkgo/v2/ginkgo
 SETUP_ENVTEST_VER := v0.25.2
 SETUP_ENVTEST := $(TOOLS_BIN_DIR)/setup-envtest
 # Kubernetes version of the control plane binaries that envtest runs.
-ENVTEST_K8S_VERSION ?= 1.36.2
+ENVTEST_K8S_VERSION ?= 1.37.0
 ENVTEST_ASSETS = KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use -p path --bin-dir $(TOOLS_BIN_DIR) $(ENVTEST_K8S_VERSION))"
 
 BYOH_TEMPLATES := $(REPO_ROOT)/test/e2e/data/infrastructure-provider-byoh
@@ -352,7 +352,7 @@ byoh-kind-create: ## Create isolated Kind (set BYOH_KIND_NAME=ok-byoh-make-test 
 byoh-kind-status: ## Read-only status for the isolated Kind cluster.
 	@BYOH_KIND_NAME='$(BYOH_KIND_NAME)' bash hack/dev/byoh-kind.sh status
 
-byoh-capi-init: ## Install CAPI v1.14.4 to a fresh verified BYOH Kind cluster.
+byoh-capi-init: ## Install CAPI v1.15.1 to a fresh verified BYOH Kind cluster.
 	@BYOH_KIND_NAME='$(BYOH_KIND_NAME)' bash hack/dev/byoh-kind.sh capi-init
 
 byoh-capi-verify: ## Read-only rollout and provider version verification.

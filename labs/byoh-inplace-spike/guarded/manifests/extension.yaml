@@ -12,6 +12,29 @@ metadata:
   name: inplace-extension
   namespace: inplace-extension-system
 ---
+# Read-only: CanUpdateMachine counts the control-plane Machines of a cluster to recognise a singleton control plane.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: okx-inplace-extension-lab
+rules:
+  - apiGroups: ["cluster.x-k8s.io"]
+    resources: ["machines"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: okx-inplace-extension-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: okx-inplace-extension-lab
+subjects:
+  - kind: ServiceAccount
+    name: inplace-extension
+    namespace: inplace-extension-system
+---
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
@@ -66,7 +89,7 @@ spec:
         - name: manager
           image: okx/inplace-extension:e2e   # patched to the kind-loaded tag by bootstrap
           imagePullPolicy: IfNotPresent
-          # CAPD has DockerMachines: simulate their update; pin no ByoMachine versions.
+          # CAPD has DevMachines (DockerMachines on upgraded clusters): simulate their update; pin no ByoMachine versions.
           args: ["--simulate-docker-machines", "--package-lock="]
           ports:
             - containerPort: 9444

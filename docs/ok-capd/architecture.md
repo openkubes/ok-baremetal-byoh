@@ -15,10 +15,10 @@ script. No infrastructure-provider host inventory, tunnel or OpenTofu state is i
 
 The CAPD management cluster contains:
 
-- Cluster API core v1.14.4
-- Kubeadm Bootstrap v1.14.4
-- Kubeadm Control Plane v1.14.4
-- Docker Infrastructure Provider (CAPD) v1.14.4
+- Cluster API core v1.15.1
+- Kubeadm Bootstrap v1.15.1
+- Kubeadm Control Plane v1.15.1
+- Docker Infrastructure Provider (CAPD) v1.15.1
 - cert-manager v1.21.3
 
 The Kind node runs Kubernetes v1.36.4. The Docker socket is mounted into the

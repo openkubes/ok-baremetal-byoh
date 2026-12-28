@@ -6,9 +6,17 @@
 # 2 workers). Usage: preflight.sh TARGET_VERSION [EXPECTED_CONTROL_PLANES EXPECTED_WORKERS]
 # Exit 0 READY, 2 BLOCKED (every failed check is listed), 1 error.
 # OKX_DIRECT_CONTROL_PLANES: v1
+# OKX_PROTECTION: v1
+# OKX_SINGLE_CONTROL_PLANE: v1
 # Optional: GW_SSH="ssh -o UserKnownHostsFile=... -o StrictHostKeyChecking=yes root@GW" adds the HAProxy check;
 # OKX_DIRECT_CONTROL_PLANES instead verifies the workload listener and each approved control-plane API directly.
 # OKX_CILIUM_PRERELEASE=<version> approves a pinned Cilium pre-release of cilium-compat.json for this run.
+# OKX_PROTECTION=none checks a workload without Guard protection: its namespace must be unlabelled. Both modes require
+# the extension to be routed to the namespace (its ExtensionConfig names it, independent of the Guard label).
+# A single control plane (CONTROL_PLANES 1) keeps KCP maxSurge 1, because KCP admission rejects 0 below three replicas.
+# The extension of this commit declares the only control-plane Machine in-place only (no Replace). The A1 KCP then
+# updates it in place, accepting the API downtime. HA still requires maxSurge 0.
+case "${OKX_PROTECTION:-}" in "" | none) ;; *) echo "refused: OKX_PROTECTION must be empty or none" >&2; exit 1 ;; esac
 . "$(dirname "$0")/lib.sh"
 
 TARGET=${1:?usage: preflight.sh TARGET_VERSION [CONTROL_PLANES WORKERS]}
@@ -27,7 +35,11 @@ check "Cluster Available" "$(is "$avail" True)" "$avail"
 kcp=$(k -n "$NS" get kcp -l "cluster.x-k8s.io/cluster-name=$CLUSTER" -o jsonpath='{.items[0].metadata.name}')
 read -r rep ready upd ver surge <<<"$(k -n "$NS" get kcp "$kcp" -o jsonpath='{.spec.replicas} {.status.readyReplicas} {.status.upToDateReplicas} {.spec.version} {.spec.rollout.strategy.rollingUpdate.maxSurge}')"
 check "KCP $kcp replicas" "$(is "$rep/$ready/$upd" "$CPS/$CPS/$CPS")" "$rep/$ready/$upd"
-check "KCP maxSurge is 0" "$(is "$surge" 0)" "maxSurge=$surge (a surge creates a replacement Machine)"
+if [ "$CPS" = 1 ]; then
+	check "KCP maxSurge is 1 (single control plane)" "$(is "$surge" 1)" "maxSurge=$surge (in place only: the extension allows no Replace)"
+else
+	check "KCP maxSurge is 0" "$(is "$surge" 0)" "maxSurge=$surge (a surge creates a replacement Machine)"
+fi
 FROM=$ver
 python3 - "$FROM" "$TARGET" <<'PY' && tr_ok=ok || tr_ok=no
 import re, sys
@@ -63,13 +75,25 @@ for d in capi-system/capi-controller-manager capi-kubeadm-control-plane-system/c
 done
 sdk=$(k -n capi-system get deploy capi-controller-manager -o jsonpath='{.spec.template.spec.containers[0].args}' | grep -o 'RuntimeSDK=true' || true)
 check "RuntimeSDK" "$(is "$sdk" RuntimeSDK=true)" "${sdk:-off}"
-disc=$(k get extensionconfig okx-inplace-extension -o jsonpath='{.status.conditions[?(@.type=="Discovered")].status}' 2>/dev/null || true)
+ext=$(k get extensionconfig okx-inplace-extension -o json 2>/dev/null || true)
+disc=$(jq -r '[.status.conditions[]? | select(.type == "Discovered") | .status] | first // ""' <<<"${ext:-null}" 2>/dev/null || true)
 check "ExtensionConfig Discovered" "$(is "$disc" True)" "${disc:-absent}"
+# Discovery alone does not route a Machine to the extension: its namespaceSelector must select this namespace, by name
+# (other named workloads of the management may be routed too) or, older installations, by the Guard label. The API
+# server evaluates the selector (label-selector.jq); a cluster-wide or other selector is refused.
+selector=$(jq -r -f "$HERE/label-selector.jq" <<<"${ext:-null}" 2>/dev/null || true)
+routed=""
+[ -z "$selector" ] || routed=$(k get namespaces -l "$selector" -o jsonpath='{range .items[*]}{.metadata.name}{" "}{end}' 2>/dev/null || true)
+check "extension routed to $NS" "$(case " $routed" in *" $NS "*) echo ok ;; *) echo no ;; esac)" "${routed:-no namespace} (selector: ${selector:-refused or absent})"
 hooks=$(k get validatingwebhookconfiguration okx-no-replacement-guard -o jsonpath='{range .webhooks[*]}{.failurePolicy}{" "}{end}' 2>/dev/null || true)
 nfail=$(wc -w <<<"$hooks" | tr -d ' ')
 check "guard webhooks (6, Fail)" "$(is "$nfail/$(tr ' ' '\n' <<<"$hooks" | grep -c '^Fail$' || true)" 6/6)" "$hooks"
 label=$(k get ns "$NS" -o jsonpath='{.metadata.labels.safety\.openkubes\.org/in-place-only}')
-check "namespace protected" "$(is "$label" true)" "${label:-unlabelled}"
+if [ "${OKX_PROTECTION:-}" = none ]; then
+	check "namespace unprotected (none)" "$(is "$label" "")" "${label:-unlabelled}"
+else
+	check "namespace protected" "$(is "$label" true)" "${label:-unlabelled}"
+fi
 
 nodes=$(w get nodes -o jsonpath='{range .items[*]}{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}/{.status.nodeInfo.kubeletVersion} {end}')
 nready=$(tr ' ' '\n' <<<"$nodes" | grep -c "=True/$FROM\$" || true)

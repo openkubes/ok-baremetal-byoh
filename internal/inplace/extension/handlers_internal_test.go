@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -439,6 +440,16 @@ func TestInfrastructureKinds(t *testing.T) {
 	w.now = w.now.Add(time.Minute)
 	expect(t, call(), stateDone, "simulated in-place update complete")
 
+	// Cluster API v1.15 CAPD creates DevMachines; the simulation covers them the same way.
+	m.Spec.InfrastructureRef.Kind = "DevMachine"
+	m.Spec.Version = "v1.36.5"
+	expect(t, call(), stateWaiting, "simulated")
+	w.now = w.now.Add(time.Minute)
+	expect(t, call(), stateDone, "simulated in-place update complete")
+	w.h.SimulateDockerMachines = false
+	expect(t, call(), stateFailed, "does not update DevMachine Machines")
+	w.h.SimulateDockerMachines = true
+
 	// The simulation never applies to a ByoMachine without Node access.
 	w.h.Nodes = nil
 	expect(t, w.update("cp-1"), stateFailed, "does not update ByoMachine Machines")
@@ -461,6 +472,8 @@ func TestCanUpdateMachineSet(t *testing.T) {
 		{"an unsupported infrastructure", "AWSMachineTemplate", toV, true, false},
 		{"DockerMachines without the simulation", "DockerMachineTemplate", toV, false, false},
 		{"simulated DockerMachines", "DockerMachineTemplate", toV, true, true},
+		{"DevMachines without the simulation", "DevMachineTemplate", toV, false, false},
+		{"simulated DevMachines", "DevMachineTemplate", toV, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -508,6 +521,8 @@ func TestCanUpdateMachine(t *testing.T) {
 		{"an unsupported infrastructure", "AWSMachine", toV, true, false},
 		{"a DockerMachine without the simulation", "DockerMachine", toV, false, false},
 		{"a simulated DockerMachine", "DockerMachine", toV, true, true},
+		{"a DevMachine without the simulation", "DevMachine", toV, false, false},
+		{"a simulated DevMachine", "DevMachine", toV, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -534,6 +549,59 @@ func TestCanUpdateMachine(t *testing.T) {
 			}
 			if string(resp.InfrastructureMachinePatch.Patch) != "[]" || string(resp.BootstrapConfigPatch.Patch) != "[]" {
 				t.Fatal("the extension patched the InfraMachine or the BootstrapConfig")
+			}
+		})
+	}
+}
+
+// The answer states availability truthfully, and only for the single control-plane Machine of a cluster whose
+// version change the extension takes over does it forbid the replacement (Cluster API v1.15 allowedOperations).
+func TestCanUpdateMachineAvailabilityAndOperations(t *testing.T) {
+	inPlaceOnly := []runtimehooksv1.MachineUpdateOperation{runtimehooksv1.MachineUpdateOperationUpdateInPlace}
+	for _, tc := range []struct {
+		name    string
+		remove  []string // Machines that do not exist in this cluster
+		machine string
+		to      string
+		want    []runtimehooksv1.MachineUpdateOperation
+	}{
+		{"three control planes", nil, "cp-1", toV, nil},
+		{"the single control plane", []string{"cp-2", "cp-3"}, "cp-1", toV, inPlaceOnly},
+		{"the single control plane, change declined (fail closed)", []string{"cp-2", "cp-3"}, "cp-1", "v1.37.1", inPlaceOnly},
+		{"the single control plane, no version change (fail closed)", []string{"cp-2", "cp-3"}, "cp-1", from, inPlaceOnly},
+		{"three control planes, change declined", nil, "cp-1", "v1.37.1", nil},
+		{"a worker of a singleton cluster", []string{"cp-2", "cp-3", "w-2"}, "w-1", toV, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			for _, name := range tc.remove {
+				if err := w.client.Delete(context.Background(), w.machine(name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			current := w.machine(tc.machine)
+			desired := current.DeepCopy()
+			desired.Spec.Version = tc.to
+			resp := &runtimehooksv1.CanUpdateMachineResponse{}
+			w.h.DoCanUpdateMachine(context.Background(), &runtimehooksv1.CanUpdateMachineRequest{
+				Current: runtimehooksv1.CanUpdateMachineRequestObjects{Machine: *current},
+				Desired: runtimehooksv1.CanUpdateMachineRequestObjects{Machine: *desired},
+			}, resp)
+			if resp.Status != runtimehooksv1.ResponseStatusSuccess {
+				t.Fatal(resp.Message)
+			}
+			if resp.AffectsAvailability == nil || !*resp.AffectsAvailability {
+				t.Fatal("the answer must state that the update affects availability")
+			}
+			var got []runtimehooksv1.MachineUpdateOperation
+			if resp.AllowedOperations != nil {
+				got = *resp.AllowedOperations
+				if got == nil {
+					t.Fatal("an empty allowedOperations list would block every rollout")
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("allowedOperations %v, want %v", got, tc.want)
 			}
 		})
 	}

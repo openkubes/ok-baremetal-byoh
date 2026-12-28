@@ -66,7 +66,7 @@ If someone wants to implement their own installer controller then they need to f
 
 ## Compatibility with Cluster API
 
-- BYOH implements the Cluster API v1beta1 contract, and is built and tested against Cluster API v1.14
+- BYOH implements the Cluster API v1beta1 contract, and is built and tested against Cluster API v1.15
 
 ## Supported OS and architectures
 | Operating System  | Architecture  |

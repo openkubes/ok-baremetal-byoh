@@ -13,10 +13,10 @@ import "time"
 // spec that the OpenKubes BYOH extension can update WITHOUT replacing the host.
 //
 // Eligibility is deliberately VERSION-ONLY and identity-preserving. Verified
-// against cluster-api v1.14.3: a version-only upgrade never mutates
+// against cluster-api v1.15.1: a version-only upgrade never mutates
 // spec.failureDomain — KCP passes the existing machine's failureDomain as the
-// desired value (helpers.go:311 -> desiredstate), and the MachineSet move only
-// copies the template's failureDomain (machineset_controller.go:445), which is
+// desired value (helpers.go:313 -> desiredstate), and the MachineSet move only
+// copies the template's failureDomain (machineset_controller.go:451), which is
 // unchanged in a version-only upgrade. Accepting failureDomain is therefore not
 // required; for BYOH bare-metal a failureDomain change cannot be performed
 // in-place anyway, so anything beyond spec.version is left to CAPI (which then
