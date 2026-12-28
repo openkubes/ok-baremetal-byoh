@@ -112,7 +112,7 @@ class PreflightSingleControlPlane(unittest.TestCase):
 
 class ExtensionRouting(unittest.TestCase):
     """Discovery alone does not route a Machine to the extension: the preflight requires that the ExtensionConfig
-    selects the workload namespace and no other one, whatever the Guard label (protection: none included)."""
+    routes the workload namespace by name (or, older installations, by the Guard label), whatever the protection."""
 
     def selector(self, namespace_selector):
         spec = {} if namespace_selector is None else {"namespaceSelector": namespace_selector}
@@ -129,26 +129,30 @@ class ExtensionRouting(unittest.TestCase):
     def test_selectors_become_api_server_label_selectors(self):
         cases = [({"matchExpressions": [{"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["ha1"]}]},
                   "kubernetes.io/metadata.name in (ha1)"),
-                 ({"matchLabels": {"safety.openkubes.org/in-place-only": "true"}}, "safety.openkubes.org/in-place-only=true"),
-                 ({"matchLabels": {"a": "b"}, "matchExpressions": [{"key": "c", "operator": "DoesNotExist"},
-                                                                   {"key": "d", "operator": "Exists"},
-                                                                   {"key": "e", "operator": "NotIn", "values": ["x", "y"]}]},
-                  "a=b,!c,d,e notin (x,y)")]
+                 ({"matchExpressions": [{"key": "kubernetes.io/metadata.name", "operator": "In",
+                                         "values": ["okx-inplace-system", "ha1", "ha2"]}]},
+                  "kubernetes.io/metadata.name in (okx-inplace-system,ha1,ha2)"),
+                 ({"matchLabels": {"safety.openkubes.org/in-place-only": "true"}}, "safety.openkubes.org/in-place-only=true")]
         for namespace_selector, want in cases:
             result = self.selector(namespace_selector)
             self.assertEqual((result.returncode, result.stdout.strip()), (0, want))
 
-    def test_cluster_wide_and_unknown_selectors_are_errors(self):
-        for namespace_selector in (None, {}, {"matchLabels": {}}, {"matchExpressions": [{"key": "a", "operator": "Gt", "values": ["1"]}]}):
+    def test_cluster_wide_and_other_selectors_are_errors(self):
+        name = lambda op, values: {"key": "kubernetes.io/metadata.name", "operator": op, "values": values}
+        for namespace_selector in (None, {}, {"matchLabels": {}}, {"matchExpressions": [{"key": "a", "operator": "Gt", "values": ["1"]}]},
+                                   {"matchExpressions": [name("NotIn", ["kube-system"])]}, {"matchExpressions": [name("In", [])]},
+                                   {"matchExpressions": [name("In", ["ha1"]), {"key": "x", "operator": "Exists"}]},
+                                   {"matchExpressions": [name("In", ["ha1,kube-system"])]}, {"matchLabels": {"a": "b"}},
+                                   {"matchLabels": {"safety.openkubes.org/in-place-only": "true", "a": "b"}}):
             result = self.selector(namespace_selector)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, "")
 
-    def test_preflight_requires_exactly_this_namespace(self):
+    def test_preflight_requires_this_namespace_among_the_routed_ones(self):
         script = code("preflight.sh")
         self.assertIn('selector=$(jq -r -f "$HERE/label-selector.jq"', script)
         self.assertIn('routed=$(k get namespaces -l "$selector"', script)
-        self.assertIn('check "extension routed to $NS only" "$(is "$routed" "$NS ")"', script)
+        self.assertIn('check "extension routed to $NS" "$(case " $routed" in *" $NS "*) echo ok ;; *) echo no ;; esac)"', script)
 
 
 if __name__ == "__main__":
