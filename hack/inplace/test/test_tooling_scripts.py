@@ -58,6 +58,138 @@ class NegativeTests(unittest.TestCase):
         self.assertIn('dry() { k --dry-run=server "$@" 2>&1; }', self.script)
 
 
+# A stand-in for the management API behind k(): names and reads as negative-tests.sh asks for them, and server dry-run
+# admission as observed on a guarded single control plane: the guard denies every change it sees; a scale or replicas
+# patch to the current count is no change and is admitted; Cluster API's scale admission denies an even count (stacked
+# etcd) and, admission webhooks being called in parallel, its denial is the one reported in this model.
+FAKE_API = r'''
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write(" ".join(args) + "\n")
+replicas = os.environ["FAKE_REPLICAS"]
+guard = 'Error from server (Forbidden): admission webhook "vintent.no-replacement.openkubes.org" denied the request: no'
+if "--dry-run=server" in args:
+    if "scale" in args and "kcp" in args:
+        wanted = int(next(a for a in args if a.startswith("--replicas=")).split("=", 1)[1])
+        if str(wanted) == replicas:
+            print("kubeadmcontrolplane.controlplane.cluster.x-k8s.io/cp scaled (server dry run)")
+            sys.exit(0)
+        if wanted % 2 == 0:
+            print('Error from server (Forbidden): admission webhook "validation-scale.kubeadmcontrolplane.controlplane'
+                  '.cluster.x-k8s.io" denied the request: replicas cannot be an even number when etcd is stacked')
+            sys.exit(1)
+    if "patch" in args and "kcp" in args and json.loads(args[args.index("-p") + 1]).get("spec", {}).get(
+            "replicas") == int(replicas):
+        print("kubeadmcontrolplane.controlplane.cluster.x-k8s.io/cp patched (no change) (server dry run)")
+        sys.exit(0)
+    print(guard)
+    sys.exit(1)
+if "-o" in args and args[args.index("-o") + 1] == "json":
+    print(json.dumps({"metadata": {"name": "cp-m"}, "spec": {}}))
+else:
+    path = next((a for a in args if a.startswith("jsonpath=")), "")
+    print({"jsonpath={.spec.replicas}": replicas, "jsonpath={.spec.version}": "v1.36.6",
+           "jsonpath={.spec.rollout.strategy.rollingUpdate.maxSurge}": "1"}.get(path, "cp"), end="")
+'''
+FAKE_LIB = '''set -euo pipefail
+TMPD=$(mktemp -d)
+trap 'rm -rf -- "$TMPD"' EXIT
+k() { python3 -I "$FAKE_API" "$@"; }
+ts() { echo 2026-12-30T00:00:00Z; }
+'''
+
+
+class NegativeKcpScale(unittest.TestCase):
+    """F-4: the KCP scale case asked a single control plane (already 1 replica) to scale to 1, a no-op that no webhook
+    sees, so the proof counted the guard as not denying it and every guarded singleton upgrade stopped."""
+
+    def run_script(self, text, replicas):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, content in (("negative-tests.sh", text), ("lib.sh", FAKE_LIB), ("fake_api.py", FAKE_API)):
+                with open(os.path.join(tmp, name), "w") as f:
+                    f.write(content)
+            log = os.path.join(tmp, "requests.log")
+            env = {"PATH": os.environ["PATH"], "NS": "example", "CLUSTER": "example", "FAKE_REPLICAS": replicas,
+                   "FAKE_LOG": log, "FAKE_API": os.path.join(tmp, "fake_api.py")}
+            result = subprocess.run(["bash", os.path.join(tmp, "negative-tests.sh")], env=env, capture_output=True,
+                                    text=True, timeout=60)
+            with open(log) as f:
+                requests = f.read().splitlines() if os.path.getsize(log) else []
+            return result, [r for r in requests if "--dry-run=server" in r]
+
+    def shipped(self):
+        with open(os.path.join(HERE, "..", "negative-tests.sh")) as f:
+            return f.read()
+
+    def fixed_target(self):
+        """A local counter-check: the shipped script with its KCP scale case put back to the fixed target it had before
+        (no history needed; the offline evidence confirms this is the earlier script byte for byte)."""
+        script = self.shipped()
+        start = script.index("# A scale to the replica count the KCP already has")
+        end = script.index("\n", script.index('case_ "scale the KCP from')) + 1
+        return (script[:start] + 'case_ "scale the KCP to 1 (scale subresource)" "$(dry -n "$NS" scale kcp "$kcp" --replicas=1)"\n'
+                + script[end:])
+
+    def scale_requests(self, requests):
+        return [r for r in requests if " scale kcp " in f" {r} "]
+
+    def test_the_fixed_scale_target_reproduces_f4_on_a_single_control_plane(self):
+        result, requests = self.run_script(self.fixed_target(), "1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FAIL  scale the KCP to 1 (scale subresource): kubeadmcontrolplane", result.stdout)
+        self.assertIn("RESULT: 14 denied by the guard, 1 not", result.stdout)
+        self.assertEqual(self.scale_requests(requests), ["--dry-run=server -n example scale kcp cp --replicas=1"])
+
+    def test_one_and_three_control_planes_ask_for_a_real_scale_that_only_the_guard_denies(self):
+        for replicas, wanted in (("1", "3"), ("3", "5")):
+            with self.subTest(replicas=replicas):
+                result, requests = self.run_script(self.shipped(), replicas)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"PASS  scale the KCP from {replicas} to {wanted} (scale subresource): denied the request",
+                              result.stdout)
+                self.assertIn("RESULT: 15 denied by the guard, 0 not", result.stdout)
+                self.assertEqual(self.scale_requests(requests),
+                                 [f"--dry-run=server -n example scale kcp cp --replicas={wanted}"])
+
+    def test_five_control_planes_keep_the_separate_patch_to_five_limitation(self):
+        # The scale case is corrected for any count; the independent "change the KCP replicas" case patches to 5, which
+        # is no change on five control planes. That limitation is out of this correction's scope and stays visible.
+        result, requests = self.run_script(self.shipped(), "5")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("PASS  scale the KCP from 5 to 7 (scale subresource): denied the request", result.stdout)
+        self.assertIn("FAIL  change the KCP replicas: kubeadmcontrolplane", result.stdout)
+        self.assertIn("RESULT: 14 denied by the guard, 1 not", result.stdout)
+        self.assertEqual(self.scale_requests(requests), ["--dry-run=server -n example scale kcp cp --replicas=7"])
+
+    def test_a_scale_by_one_would_be_denied_by_cluster_api_not_proven_by_the_guard(self):
+        by_one = self.shipped().replace("$((replicas + 2))", "$((replicas + 1))")
+        self.assertNotEqual(by_one, self.shipped())
+        for replicas in ("1", "3"):
+            with self.subTest(replicas=replicas):
+                result, _ = self.run_script(by_one, replicas)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("FAIL  scale the KCP from", result.stdout)
+                self.assertIn("validation-scale.kubeadmcontrolplane.controlplane.cluster.x-k8s.io\" denied", result.stdout)
+                self.assertIn("RESULT: 14 denied by the guard, 1 not", result.stdout)
+
+    def test_a_missing_or_invalid_replica_count_stops_before_the_scale_and_every_later_case(self):
+        for replicas in ("", "0", "01", "-1", "two", "1000"):
+            with self.subTest(replicas=replicas):
+                result, requests = self.run_script(self.shipped(), replicas)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("reports no valid desired replica count", result.stderr)
+                self.assertNotIn("RESULT", result.stdout)
+                self.assertEqual(len(requests), 3)   # only the three Machine cases before it ran
+                self.assertFalse(self.scale_requests(requests))
+
+    def test_no_fixed_kcp_scale_target_remains(self):
+        script = code("negative-tests.sh")
+        self.assertNotRegex(script, r"scale kcp \"\$kcp\" --replicas=[0-9]")
+        self.assertIn("""replicas=$(k -n "$NS" get kcp "$kcp" -o jsonpath='{.spec.replicas}')""", script)
+
+
 class PreflightProtection(unittest.TestCase):
     """OKX_PROTECTION=none checks a workload without Guard protection: its namespace must be unlabelled. The
     default still requires the protected namespace."""
