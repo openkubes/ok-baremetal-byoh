@@ -44,7 +44,12 @@ echo "== $(ts) $NS/$CLUSTER ($expect) KCP $kcp, MD $md, Machines $cpm $wm"
 case_ "delete a control-plane Machine" "$(dry -n "$NS" delete machine "$cpm")"
 case_ "delete a worker Machine" "$(dry -n "$NS" delete machine "$wm")"
 case_ "create a replacement Machine" "$(dry create -f "$TMPD/replacement.json")"
-case_ "scale the KCP to 1 (scale subresource)" "$(dry -n "$NS" scale kcp "$kcp" --replicas=1)"
+# A scale to the replica count the KCP already has is no change and reaches no webhook (one control plane has 1).
+# Ask for two more: the count keeps its parity, so Cluster API's own scale admission (no even count with stacked etcd)
+# accepts it and only the guard can deny it.
+replicas=$(k -n "$NS" get kcp "$kcp" -o jsonpath='{.spec.replicas}')
+[[ "$replicas" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "KCP $kcp reports no valid desired replica count (${replicas:-none})" >&2; exit 2; }
+case_ "scale the KCP from $replicas to $((replicas + 2)) (scale subresource)" "$(dry -n "$NS" scale kcp "$kcp" --replicas=$((replicas + 2)))"
 case_ "scale the MD to 0 (scale subresource)" "$(dry -n "$NS" scale md "$md" --replicas=0)"
 case_ "change the KCP replicas" "$(dry -n "$NS" patch kcp "$kcp" --type merge -p '{"spec":{"replicas":5}}')"
 # Cluster API itself only accepts a maxSurge of 0 or 1, so the only raise that reaches the guard is 0 -> 1.
