@@ -1,12 +1,14 @@
 # OpenKubes BYOH
 
-## Kubernetes on Virtual Machines and Bare-Metal Hosts
+## Operator path for v1.2.0
 
-*Advanced Usage & Native Cluster API Integration*
+Install the [signed Universal Installer](https://github.com/openkubes/ok-cluster/releases/tag/v1.2.0) and verify the checksum and build attestation as described in the [installation guide](https://github.com/openkubes/ok-cluster/blob/v1.2.0/docs/byoh-installation.md). Use the [Trainer](https://trainer.openkubes.org/) and [CLI quickstart](https://github.com/openkubes/ok-cluster/blob/d1484039e27f76c50884c070b75c36a9f11c861f/README.md#quickstart--bring-your-own-hosts-byoh) for onboarding. The quickstart covers preparing Ubuntu hosts, verifying SSH fingerprints, provisioning, checking status and recovering interrupted operations.
 
-> Your infrastructure. Your hosts. Your Kubernetes.
+Use the protected CLI path for upgrades from Kubernetes v1.36.6 to v1.36.7. See [In-Place Upgrade](09-in-place-upgrade.md) for the qualified topology and [Validation & Limitations](12-validation-limitations.md) for release boundaries.
 
-Draft 0.4 — review refinements applied; further review welcome. Alpha; not production-ready. No OK CLI required.
+## Native Cluster API reference
+
+These chapters explain the provider internals and retain earlier native integration and lab evidence. Use the signed release documentation for operator procedures.
 
 - [01 – Introduction](01-introduction.md)
 - [02 – Architecture](02-architecture.md)

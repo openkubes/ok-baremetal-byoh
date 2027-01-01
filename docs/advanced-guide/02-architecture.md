@@ -42,7 +42,7 @@ Lifecycle capabilities define what the platform can do; safety policies define w
 
 If a hook declines, CAPI may attempt ordinary replacement; an active correctly scoped guard rejects unauthorized operations. A failed upgrade must not silently become replacement. Forward recovery resumes interrupted work after diagnosis and authorized remediation; no in-place downgrade is supported. The one-host-at-a-time check is not an atomic lock; manual releases are the validated hold point. HOTL automation remains pending E2E validation.
 
-The five-host E2E preserved 20/20 Machine, ByoMachine, ByoHost and Node UIDs and three etcd member identities. The guard remains NO-GO for production per the runbook. See Chapters 9–10.
+The five-host E2E preserved 20/20 Machine, ByoMachine, ByoHost and Node UIDs and three etcd member identities. The runbook withheld production approval for that historical Guard configuration. See [the v1.2.0 upgrade path](09-in-place-upgrade.md) and [Safety & Recovery](10-safety-recovery.md).
 
 ## 2.5 Host lifecycle and infrastructure reuse
 
